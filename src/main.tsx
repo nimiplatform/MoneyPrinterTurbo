@@ -1,36 +1,24 @@
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { NimiThemeProvider, TooltipProvider } from '@nimiplatform/kit/ui';
-import { installNimiShellRuntimeBridge } from '@nimiplatform/kit/shell/renderer/bridge';
-import {
-  DEFAULT_DEV_RENDERER_ENTRY_IMPORT_RETRY_DELAYS_MS,
-  createRendererEntryModuleLoader,
-} from '@nimiplatform/kit/shell/renderer/bootstrap';
+import { ensureNimiShellMounted } from '@nimiplatform/app-shell/runtime';
+import { App } from './shell/App.js';
 import './styles.css';
 
-installNimiShellRuntimeBridge();
+// Ensure static Electron builds (file://dist/index.html) have canonical bootstrap metadata
+// before <nimi-shell> connects as a sibling element of #root.
+if (typeof document !== 'undefined' && !document.getElementById('nimi-shell-bootstrap')) {
+  const script = document.createElement('script');
+  script.type = 'application/json';
+  script.id = 'nimi-shell-bootstrap';
+  script.textContent = JSON.stringify(__MPT_DESKTOP_BOOTSTRAP__);
+  document.head.appendChild(script);
+}
 
-const entryModuleLoader = createRendererEntryModuleLoader({
-  retryDelaysMs: DEFAULT_DEV_RENDERER_ENTRY_IMPORT_RETRY_DELAYS_MS,
-});
-
-const App = lazy(async () => {
-  const mod = await entryModuleLoader.load('entry:moneyprinterturbo-studio-app', () => import('./shell/App.js'));
-  return { default: mod.App };
-});
+ensureNimiShellMounted(document);
 
 const rendererRoot = document.getElementById('root') as HTMLElement;
-/* Admitted workbench styles use this module scope, including body-portaled controls. */
-document.body.classList.add('nimi-ui-module--lab');
-rendererRoot.classList.add('nimi-workbench-host', 'nimi-ui-module--lab');
 createRoot(rendererRoot).render(
   <React.StrictMode>
-    <NimiThemeProvider accentPack="nimi-accent">
-      <TooltipProvider>
-        <Suspense fallback={null}>
-          <App />
-        </Suspense>
-      </TooltipProvider>
-    </NimiThemeProvider>
+    <App />
   </React.StrictMode>,
 );

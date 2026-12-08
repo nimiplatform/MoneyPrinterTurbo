@@ -145,6 +145,9 @@ export type Task = {
   params: ProductionParams;
   configRevision: string;
   configIdentity?: string;
+  configSlotId?: string;
+  narrationConfigRevision?: string;
+  narrationConfigIdentity?: string;
   variant: number;
   state: 'queued' | 'running' | 'complete' | 'failed' | 'paused' | 'stopped';
   stage: Stage;

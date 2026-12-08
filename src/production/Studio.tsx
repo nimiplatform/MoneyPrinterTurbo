@@ -28,7 +28,7 @@ import {
   Captions,
   FolderOpen,
 } from 'lucide-react';
-import { ModelConfigAIConfigSurface } from '@nimiplatform/kit/features/model-config';
+import { getNimiShell } from '@nimiplatform/app-shell';
 import type { NimiAIConfigSnapshot } from '@nimiplatform/sdk/ai';
 import { useStudioPlatform } from './platform.js';
 import { saveCreationDefaults, submitProductionBatch } from './actions.js';
@@ -59,16 +59,50 @@ const stateLabels = {
   paused: '已暂停',
   stopped: '已停止',
 };
-const contracts = [
-  'text.generate',
-  'text.embed',
-  'audio.synthesize',
-  'audio.transcribe',
-  'voice.create',
-  'image.generate',
-  'video.generate',
-  'music.generate',
-];
+const AI_SLOT_CARDS = [
+  { slotId: 'main', contract: 'text.generate', title: '脚本与文案', description: '生成或改写口播脚本、画面搜索关键词和发布文案。' },
+  { slotId: 'embed', contract: 'text.embed', title: '素材语义匹配', description: '按脚本内容对图片和视频素材进行语义相似度排序。' },
+  { slotId: 'narration', contract: 'audio.synthesize', title: '自动配音', description: '合成旁白配音和试听片段。' },
+  { slotId: 'subtitle', contract: 'audio.transcribe', title: '字幕转写与对齐', description: '识别配音并生成逐词时间轴字幕。' },
+  { slotId: 'voice', contract: 'voice.create', title: '参考声音创建', description: '从上传的参考音频创建可复用的声音资产。' },
+  { slotId: 'image', contract: 'image.generate', title: 'AI 画面图片', description: '根据脚本关键词生成静态分镜图片。' },
+  { slotId: 'video', contract: 'video.generate', title: 'AI 视频片段', description: '根据提示词或参考帧生成动态视频片段。' },
+  { slotId: 'music', contract: 'music.generate', title: '背景配乐', description: '生成纯音乐或基于成片画面的背景配乐。' },
+] as const;
+
+function openSlotModelDrawer(slotId: (typeof AI_SLOT_CARDS)[number]['slotId']) {
+  const shell = getNimiShell();
+  if (!shell) return;
+  if (slotId === 'embed') shell.openModelDrawer('embed');
+  else if (slotId === 'narration') shell.openModelDrawer('narration');
+  else if (slotId === 'subtitle') shell.openModelDrawer('subtitle');
+  else if (slotId === 'voice') shell.openModelDrawer('voice');
+  else if (slotId === 'image') shell.openModelDrawer('image');
+  else if (slotId === 'video') shell.openModelDrawer('video');
+  else if (slotId === 'music') shell.openModelDrawer('music');
+  else shell.openModelDrawer('main');
+}
+
+function SlotModelPill({ slotId }: { slotId: (typeof AI_SLOT_CARDS)[number]['slotId'] }) {
+  switch (slotId) {
+    case 'embed':
+      return <nimi-model-pill slot-id="embed" />;
+    case 'narration':
+      return <nimi-model-pill slot-id="narration" />;
+    case 'subtitle':
+      return <nimi-model-pill slot-id="subtitle" />;
+    case 'voice':
+      return <nimi-model-pill slot-id="voice" />;
+    case 'image':
+      return <nimi-model-pill slot-id="image" />;
+    case 'video':
+      return <nimi-model-pill slot-id="video" />;
+    case 'music':
+      return <nimi-model-pill slot-id="music" />;
+    default:
+      return <nimi-model-pill slot-id="main" />;
+  }
+}
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   const control = isValidElement(children)
     ? cloneElement(children as ReactElement<{ 'aria-label'?: string }>, { 'aria-label': label })
@@ -144,9 +178,10 @@ function UploadInput({
   );
 }
 type StudioView = 'create' | 'history' | 'settings' | 'ai';
-export function Studio() {
+export function Studio({ connectionControl }: { connectionControl?: ReactNode } = {}) {
   const platform = useStudioPlatform();
-  const { command, client } = platform;
+  const { command, scope } = platform;
+  const { client } = scope;
   const [view, setView] = useState<StudioView>('create');
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -178,16 +213,17 @@ export function Studio() {
   const navigate = (next: StudioView) => {
     setError('');
     updateNotice(null);
+    if (view === 'ai' && platform.connected) void refreshConfig().catch(cause => setReadError(String(cause)));
     setView(next);
   };
   const [pending, setPending] = useState(false);
   const [media, setMedia] = useState<{ available: boolean; missing: string[] }>();
   const [config, setConfig] = useState<NimiAIConfigSnapshot>();
+  const [narrationConfig, setNarrationConfig] = useState<NimiAIConfigSnapshot>();
   const [termDraft, setTermDraft] = useState('');
   const [voices, setVoices] = useState<
     { type: 'preset' | 'voice-asset'; id: string; name: string }[]
   >([]);
-  const [revision, setRevision] = useState('');
   const [cueDraft, setCueDraft] = useState<Cue[]>([]);
   const [publishTitle, setPublishTitle] = useState('');
   const [publishConfirm, setPublishConfirm] = useState(false);
@@ -252,19 +288,33 @@ export function Studio() {
     return () => { active = false; };
   }, [selected, command, platform.connected]);
   const refreshConfig = useCallback(async () => {
-    const result = await client.aiConfig.get();
+    const [result, narrationResult] = await Promise.all([
+      client.aiConfig.get({ slotId: 'main' }).catch(() => client.aiConfig.get()),
+      client.aiConfig.get({ slotId: 'narration' }).catch(() => undefined),
+    ]);
+    scope.signal.throwIfAborted();
     setConfig(result);
-    setRevision(result.revision);
-  }, [client]);
-  const speechSelection = config?.effectiveSelections.find((s) => s.capabilityContract === 'audio.synthesize');
-  const speechSelectionKey = JSON.stringify([config?.revision, speechSelection?.state, speechSelection?.resource]);
+    setNarrationConfig(narrationResult ?? result);
+  }, [client, scope]);
+  const textSelection = config?.effectiveSelections.find(s => s.capabilityContract === 'text.generate');
+  const modelUnavailable = Boolean(config && textSelection?.state !== 'ready');
+  const speechSelection = (narrationConfig ?? config)?.effectiveSelections.find(
+    (s) => s.capabilityContract === 'audio.synthesize',
+  );
+  const speechSelectionKey = JSON.stringify([
+    (narrationConfig ?? config)?.revision,
+    speechSelection?.state,
+    speechSelection?.resource,
+  ]);
   const voiceAssetsKey = voiceRevision;
   useEffect(() => {
     if (!config) return;
     let active = true;
     setVoices([]);
     void Promise.allSettled([
-      client.aiConfig.listOptions({ kind: 'preset-voices' }),
+      client.aiConfig
+        .listOptions({ kind: 'preset-voices', slotId: 'narration' })
+        .catch(() => client.aiConfig.listOptions({ kind: 'preset-voices' })),
       client.ai.voiceAssets.list({ pageSize: 100 }),
     ]).then((results) => {
       if (!active) return;
@@ -292,11 +342,16 @@ export function Studio() {
     const focused = () => {
       void refreshConfig().catch((e) => { setErrorScope(null); setError(String(e)); });
     };
+    const onSlotChange = () => {
+      void refreshConfig().catch(() => undefined);
+    };
     window.addEventListener('focus', focused);
+    document.addEventListener('nimi:slot-change', onSlotChange);
     return () => {
       active = false;
       clearInterval(timer);
       window.removeEventListener('focus', focused);
+      document.removeEventListener('nimi:slot-change', onSlotChange);
     };
   }, [act, refresh, refreshConfig, platform.connected]);
   useEffect(() => {
@@ -402,6 +457,8 @@ export function Studio() {
           ).map(([id, label, Icon]) => (
             <button
               key={id}
+              title={label}
+              aria-current={view === id ? 'page' : undefined}
               className={view === id ? 'nav-active' : ''}
               onClick={() => navigate(id)}
             >
@@ -412,7 +469,7 @@ export function Studio() {
         </nav>
         <div className="rail-bottom">
           <span className="connection-dot" />
-          {platform.connected ? platform.kind === 'desktop' ? 'Nimi Host 已连接' : 'Runtime 已连接' : '连接已断开'}
+          {platform.connected ? platform.kind === 'desktop' ? 'Nimi Host 已连接' : '电脑工作区' : '正在恢复连接'}
           <p>
             {platform.kind === 'desktop' ? '项目与生成素材保存在' : '制作在电脑上执行，素材保存在'}
             <br />
@@ -432,6 +489,10 @@ export function Studio() {
                   : '业务设置'}
           </h1>
           <div>
+            <div className="mpt-shell-controls">
+              <nimi-model-pill slot-id="main" />
+              {connectionControl ?? <nimi-status-pill variant="pill" align="end" />}
+            </div>
             <span className="queue-label">
               {view === 'create' && <>{`${p.aspect} · ${p.batch} 条 · 到${stageLabels[p.stopAt]}`}<br /></>}
               {activeCount ? `${activeCount} 条任务进行中` : ''}
@@ -479,26 +540,35 @@ export function Studio() {
         {view === 'ai' ? (
           <section className="settings-page">
             <p className="intro">
-              为脚本、配音、字幕和素材选择 Nimi 资源。资源、模型与 AI 凭据由 Nimi
-              管理。字幕需要提供逐词时间轴的转写资源。
+              {platform.kind === 'desktop'
+                ? '为脚本、配音、字幕和素材选择模型。逐词字幕需要支持时间对齐的转写模型。'
+                : '这里的模型用于本页改写脚本和生成发布文案。制作成片时，电脑工作区使用自己的脚本、配音与素材模型。'}
             </p>
-            <ModelConfigAIConfigSurface
-              context={{ owner: 'app-ai-config', appId: 'moneyprinterturbo.studio' }}
-              capabilityContracts={contracts}
-              capabilities={config?.config?.capabilities ?? null}
-              revision={config?.revision}
-              effectiveSelections={config?.effectiveSelections}
-              listOptions={(query) => client.aiConfig.listOptions(query)}
-              onOverwrite={async (input) => {
-                const result = await client.aiConfig.overwrite(input);
-                await refreshConfig();
-                return result;
-              }}
-              language="zh"
-              onRetry={() => void act(refreshConfig)}
-              loading={!config}
-              showTitle={false}
-            />
+            {platform.connected ? (
+              <div className="mpt-slot-grid">
+                {AI_SLOT_CARDS.map((slot) => (
+                  <article key={slot.slotId} className="mpt-slot-card">
+                    <div className="mpt-slot-card-header">
+                      <strong>{slot.title}</strong>
+                      <span className="mpt-slot-contract">{slot.contract}</span>
+                    </div>
+                    <p>{slot.description}</p>
+                    <div className="mpt-slot-card-actions">
+                      <SlotModelPill slotId={slot.slotId} />
+                      <button
+                        type="button"
+                        className="quiet"
+                        onClick={() => openSlotModelDrawer(slot.slotId)}
+                      >
+                        配置模型
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p role="status">恢复连接后可更改模型。创作草稿保留在本页。</p>
+            )}
           </section>
         ) : view === 'settings' ? (
           <section className="settings-page">
@@ -599,7 +669,7 @@ export function Studio() {
             </section>
           </section>
         ) : (
-          <div className="workspace">
+          <div className={view === 'history' ? 'workspace history-workspace' : 'workspace'}>
             <main className="editor">
               {view === 'history' ? (
                 <section>
@@ -662,7 +732,7 @@ export function Studio() {
                     </Field>
                     <div className="inline-actions">
                       <button
-                        disabled={!platform.connected || pending || !p.script}
+                        disabled={!platform.connected || pending || !p.script || modelUnavailable}
                         onClick={() =>
                           void act(async () => {
                             const result = await command<{ script: string }>('rewrite', {
@@ -677,6 +747,9 @@ export function Studio() {
                         <RefreshCw size={15} />
                         改写脚本
                       </button>
+                      {modelUnavailable && <button className="model-help" onClick={() => navigate('ai')}>
+                        {textSelection?.state === 'missing' || !textSelection ? '选择改写模型' : '改写模型未就绪 · 查看配置'}
+                      </button>}
                       <span className="muted">{p.script.length} 字</span>
                     </div>
                     <details>
