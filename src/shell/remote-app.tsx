@@ -5,6 +5,11 @@ import { Studio } from '../production/Studio.js';
 import { StudioPlatformProvider } from '../production/platform.js';
 import { remoteProductionPlatform } from './remote-production.js';
 import type { AndroidDeliveryState } from './android-export.js';
+import {
+  EMPTY_REMOTE_STUDIO_STATE,
+  resolveRemoteStudioState,
+  type RemoteStudioState,
+} from './remote-studio-state.js';
 import '../styles.css';
 
 function RemoteWorkspace({
@@ -72,58 +77,51 @@ function RemoteWorkspace({
 }
 
 function RemoteStudioFrame({ kind }: { kind: 'web' | 'android' }) {
-  const [scope, setScope] = useState<NimiAppScope | null>(null);
-  const [connected, setConnected] = useState(false);
-  const [viewKey, setViewKey] = useState<string | null>(null);
-  const [identitySignal, setIdentitySignal] = useState<AbortSignal | undefined>(undefined);
+  const [state, setState] = useState<RemoteStudioState>(EMPTY_REMOTE_STUDIO_STATE);
+  const stateRef = useRef<RemoteStudioState>(EMPTY_REMOTE_STUDIO_STATE);
 
   useEffect(() => {
     const controller = new AbortController();
     let cleanup: (() => void) | undefined;
+    let identityAbortCleanup: (() => void) | undefined;
+
+    const applyState = (next: RemoteStudioState) => {
+      stateRef.current = next;
+      setState(next);
+    };
+
+    const watchIdentitySignal = (signal: AbortSignal | undefined, onAbort: () => void) => {
+      identityAbortCleanup?.();
+      identityAbortCleanup = undefined;
+      if (!signal) return;
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      identityAbortCleanup = () => signal.removeEventListener('abort', onAbort);
+    };
 
     void waitForNimiShell({ signal: controller.signal })
       .then((shell) => {
         if (controller.signal.aborted) return;
         const clear = () => {
-          setConnected(false);
-          setScope(null);
-          setViewKey(null);
-          setIdentitySignal(undefined);
+          identityAbortCleanup?.();
+          identityAbortCleanup = undefined;
+          applyState(EMPTY_REMOTE_STUDIO_STATE);
         };
         const sync = () => {
-          const snap = shell.snapshot;
-          if (snap.pendingRevocation || snap.identity.status !== 'signed-in') {
-            clear();
-            return;
-          }
-          if (kind === 'web' && snap.webView === null) {
-            clear();
-            return;
-          }
-          const isConnected = snap.runtime.status === 'connected';
-          if (kind === 'android' && !isConnected) {
-            clear();
-            return;
-          }
-          const nextScope = isConnected ? snap.runtime.scope : shell.scope;
-          const nextViewKey =
-            kind === 'web'
-              ? snap.webView?.viewKey ?? null
-              : nextScope?.viewKey ?? null;
-          if (!nextViewKey) {
-            clear();
-            return;
-          }
-          setConnected(isConnected);
-          setScope(nextScope ?? null);
-          setViewKey(nextViewKey);
-          setIdentitySignal(snap.identity.signal);
+          const next = resolveRemoteStudioState(kind, shell.snapshot, shell.scope, stateRef.current);
+          applyState(next);
+          watchIdentitySignal(next.identitySignal, clear);
         };
         sync();
         shell.addEventListener('nimi:scope-change', sync);
         shell.addEventListener('nimi:state-change', sync);
         shell.addEventListener('nimi:revoked', clear);
         cleanup = () => {
+          identityAbortCleanup?.();
+          identityAbortCleanup = undefined;
           shell.removeEventListener('nimi:scope-change', sync);
           shell.removeEventListener('nimi:state-change', sync);
           shell.removeEventListener('nimi:revoked', clear);
@@ -139,12 +137,12 @@ function RemoteStudioFrame({ kind }: { kind: 'web' | 'android' }) {
 
   return (
     <RemoteWorkspace
-      key={viewKey ?? 'signed-out'}
+      key={state.viewKey ?? 'signed-out'}
       kind={kind}
-      viewKey={viewKey}
-      scope={viewKey ? scope : null}
-      connected={viewKey ? connected : false}
-      identitySignal={viewKey ? identitySignal : undefined}
+      viewKey={state.viewKey}
+      scope={state.viewKey ? state.scope : null}
+      connected={state.viewKey ? state.connected : false}
+      identitySignal={state.viewKey ? state.identitySignal : undefined}
     />
   );
 }
