@@ -101,12 +101,19 @@ function RemoteStudioFrame({ kind }: { kind: 'web' | 'android' }) {
             return;
           }
           const isConnected = snap.runtime.status === 'connected';
+          if (kind === 'android' && !isConnected) {
+            clear();
+            return;
+          }
           const nextScope = isConnected ? snap.runtime.scope : shell.scope;
           const nextViewKey =
-            snap.webView?.viewKey
-            ?? snap.identity.viewKey
-            ?? nextScope?.viewKey
-            ?? null;
+            kind === 'web'
+              ? snap.webView?.viewKey ?? null
+              : nextScope?.viewKey ?? null;
+          if (!nextViewKey) {
+            clear();
+            return;
+          }
           setConnected(isConnected);
           setScope(nextScope ?? null);
           setViewKey(nextViewKey);

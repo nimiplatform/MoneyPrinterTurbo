@@ -334,12 +334,8 @@ export class ProductionController {
     this.assertLive(signal);
     return { ...asset, name: input.name, mediaType: input.mediaType };
   }
-  private async readSlotSnapshot(slotId: AiSlotId) {
-    try {
-      return await this.services.aiConfig.get({ slotId });
-    } catch {
-      return await this.services.aiConfig.get();
-    }
+  private readSlotSnapshot(slotId: AiSlotId) {
+    return this.services.aiConfig.get({ slotId });
   }
   async start(input: unknown, seed?: Task) {
     await this.ready;
