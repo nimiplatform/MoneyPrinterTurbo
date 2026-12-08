@@ -1,9 +1,52 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+function createLoopbackTunnelFetch() {
+  return async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString());
+    const headers = {};
+    if (init.headers) {
+      for (const [key, value] of Object.entries(init.headers)) {
+        if (value !== undefined) headers[key] = String(value);
+      }
+    }
+    return await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: url.hostname,
+          port: url.port,
+          path: `${url.pathname}${url.search}`,
+          method: init.method ?? 'GET',
+          headers,
+          signal: init.signal,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            const body = Buffer.concat(chunks);
+            resolve(
+              new Response(body, {
+                status: res.statusCode ?? 500,
+                headers: res.headers,
+              }),
+            );
+          });
+        },
+      );
+      req.on('error', reject);
+      if (init.body !== undefined && init.body !== null) {
+        req.write(typeof init.body === 'string' ? init.body : Buffer.from(init.body));
+      }
+      req.end();
+    });
+  };
+}
 
 const testRoot = path.resolve('.nimi/local/test/remote-first-use');
 await mkdir(testRoot, { recursive: true });
@@ -12,157 +55,140 @@ await build({
     'src/production/actions.ts',
     'src/production/types.ts',
     'src/shell/remote-production.ts',
+    'src-electron/studio-tunnel.ts',
   ],
   outdir: testRoot,
   bundle: true,
   platform: 'node',
   format: 'esm',
+  packages: 'external',
   outExtension: { '.js': '.mjs' },
 });
 const { saveCreationDefaults, submitProductionBatch } = await import(
-  pathToFileURL(path.join(testRoot, 'production/actions.mjs'))
+  pathToFileURL(path.join(testRoot, 'src/production/actions.mjs'))
 );
 const { defaultParams } = await import(
-  pathToFileURL(path.join(testRoot, 'production/types.mjs'))
+  pathToFileURL(path.join(testRoot, 'src/production/types.mjs'))
 );
 const { remoteProductionPlatform } = await import(
-  pathToFileURL(path.join(testRoot, 'shell/remote-production.mjs'))
+  pathToFileURL(path.join(testRoot, 'src/shell/remote-production.mjs'))
+);
+const { createStudioTunnelServer } = await import(
+  pathToFileURL(path.join(testRoot, 'src-electron/studio-tunnel.mjs'))
 );
 
-test('submitting a video batch does not invoke studio.settings.save or overwrite saved creation defaults', async () => {
-  const permitted = new Set([
-    'studio.settings',
-    'studio.snapshot',
-    'media.upload',
-    'media.read',
-    'create',
-    'task',
-  ]);
-  const invoked = [];
+test('pc-app-tunnel studio HTTP server handles first-use batch without overwriting creation defaults and blocks disallowed routes', async () => {
   let savedDefaults = { ...structuredClone(defaultParams), topic: 'PC 默认主题' };
   const created = [];
+  let settingsSavedCount = 0;
 
-  const controller = new AbortController();
-  const scope = {
-    signal: controller.signal,
-    client: {
-      ai: { scenario: { execute: async () => { throw new Error('unexpected AI call'); } } },
-      integration: {
-        listCatalog: async () => [
-          {
-            targetRef: 'iap_primary_pc',
-            integrationId: 'moneyprinterturbo.production.v1',
-            available: true,
-            permittedOperations: [...permitted],
-          },
-        ],
-        invoke: async ({ targetRef, operation, inputJson }) => {
-          assert.equal(targetRef, 'iap_primary_pc');
-          assert.ok(permitted.has(operation), `unexpected unpermitted operation: ${operation}`);
-          invoked.push(operation);
-          const input = JSON.parse(inputJson);
-          if (operation === 'studio.settings') {
-            return {
-              callId: 'c1',
-              status: 'completed',
-              resultJson: JSON.stringify({
-                params: structuredClone(savedDefaults),
-                businessStatus: { pexels: false, pixabay: false, coverr: false, uploadPost: false },
-              }),
-            };
-          }
-          if (operation === 'studio.snapshot') {
-            return {
-              callId: 'c2',
-              status: 'completed',
-              resultJson: JSON.stringify({
-                tasks: created.map((t) => ({ id: t.id, topic: t.params.topic, state: t.state })),
-                nextCursor: null,
-                taskCount: created.length,
-                activeCount: 0,
-                voiceRevision: 0,
-                media: { available: true, missing: [] },
-              }),
-            };
-          }
-          if (operation === 'media.upload') {
-            if (input.action === 'begin') {
-              return { callId: 'u1', status: 'completed', resultJson: JSON.stringify({ id: 'up-1' }) };
-            }
-            if (input.action === 'append') {
-              return { callId: 'u2', status: 'completed', resultJson: '{}' };
-            }
-            return {
-              callId: 'u3',
-              status: 'completed',
-              resultJson: JSON.stringify({
-                asset: {
-                  relativePath: 'imports/harbor.png',
-                  name: 'harbor.png',
-                  mediaType: 'image/png',
-                  sizeBytes: 4,
-                },
-              }),
-            };
-          }
-          if (operation === 'create') {
-            const task = {
-              id: '09dbe9c3-23c7-4350-830a-59a5753ddb3e',
-              state: 'complete',
-              params: structuredClone(input.params),
-            };
-            created.push(task);
-            return {
-              callId: 'c3',
-              status: 'completed',
-              resultJson: JSON.stringify({ taskIds: [task.id] }),
-            };
-          }
-          if (operation === 'task') {
-            return {
-              callId: 'c4',
-              status: 'completed',
-              resultJson: JSON.stringify(created.find((t) => t.id === input.id)),
-            };
-          }
-          if (operation === 'studio.settings.save') {
-            savedDefaults = structuredClone(input.params);
-            return { callId: 'c5', status: 'completed', resultJson: '{}' };
-          }
-          throw new Error(`Unhandled operation ${operation}`);
-        },
-        getCall: async () => { throw new Error('unexpected poll'); },
-      },
+  const stubController = {
+    media: { paths: { scratchRoot: path.join(testRoot, 'scratch') } },
+    async publicSettings() {
+      return {
+        params: structuredClone(savedDefaults),
+        businessStatus: { pexels: false, pixabay: false, coverr: false, uploadPost: false },
+      };
+    },
+    async saveSettings(scope, value) {
+      assert.equal(scope, 'creation');
+      settingsSavedCount += 1;
+      savedDefaults = structuredClone(value);
+      return { saved: true };
+    },
+    async studioSnapshot() {
+      return {
+        tasks: created.map((t) => ({ id: t.id, topic: t.params.topic, state: t.state })),
+        nextCursor: null,
+        taskCount: created.length,
+        activeCount: 0,
+        voiceRevision: '0',
+        media: { available: true, missing: [] },
+      };
+    },
+    async importMediaStream(meta, body) {
+      let bytes = 0;
+      for await (const chunk of body) bytes += chunk.byteLength;
+      return {
+        relativePath: 'imports/harbor.png',
+        name: meta.name,
+        mediaType: meta.mediaType,
+        sizeBytes: bytes,
+      };
+    },
+    async start(params) {
+      const task = {
+        id: '09dbe9c3-23c7-4350-830a-59a5753ddb3e',
+        state: 'complete',
+        params: structuredClone(params),
+      };
+      created.push(task);
+      return { taskIds: [task.id] };
+    },
+    async readTask(id) {
+      return created.find((t) => t.id === id);
     },
   };
 
-  const remote = remoteProductionPlatform(scope, 'web');
-  const initialSettings = await remote.command('settings');
-  assert.equal(initialSettings.params.topic, 'PC 默认主题');
+  const server = await createStudioTunnelServer(stubController);
+  try {
+    const tunnelFetch = createLoopbackTunnelFetch();
+    // Reject forbidden privileged paths and browser-originated CSRF headers.
+    const forbiddenRoute = await tunnelFetch(`${server.baseUrl}/api/system/config`);
+    assert.equal(forbiddenRoute.status, 403);
+    const forbiddenOrigin = await tunnelFetch(`${server.baseUrl}/api/studio/settings`, {
+      headers: { origin: 'https://evil.example' },
+    });
+    assert.equal(forbiddenOrigin.status, 403);
+    const forbiddenSecFetch = await tunnelFetch(`${server.baseUrl}/api/studio/settings`, {
+      headers: { 'sec-fetch-mode': 'cors' },
+    });
+    assert.equal(forbiddenSecFetch.status, 403);
 
-  const uploaded = await remote.importMedia(
-    new File([new Uint8Array([137, 80, 78, 71])], 'harbor.png', { type: 'image/png' }),
-    'image/png',
-  );
-  const draft = {
-    ...structuredClone(initialSettings.params),
-    topic: '海港晨光 · Web 首用',
-    script: '清晨海风轻拂码头。',
-    materials: [uploaded],
-  };
+    const controller = new AbortController();
+    const scope = {
+      signal: controller.signal,
+      viewKey: 'test-view',
+      client: {
+        ai: {
+          scenario: {
+            execute: async () => {
+              throw new Error('unexpected AI call');
+            },
+          },
+        },
+      },
+    };
 
-  const started = await submitProductionBatch(remote.command, draft);
-  assert.deepEqual(started.taskIds, ['09dbe9c3-23c7-4350-830a-59a5753ddb3e']);
-  assert.ok(!invoked.includes('studio.settings.save'));
-  assert.equal(savedDefaults.topic, 'PC 默认主题');
+    const remote = remoteProductionPlatform(scope, 'web', undefined, {
+      baseUrl: server.baseUrl,
+      fetchImpl: tunnelFetch,
+    });
+    const initialSettings = await remote.command('settings');
+    assert.equal(initialSettings.params.topic, 'PC 默认主题');
 
-  await assert.rejects(
-    () => saveCreationDefaults(remote.command, draft),
-    /studio\.settings\.save/,
-  );
-  assert.equal(savedDefaults.topic, 'PC 默认主题');
+    const uploaded = await remote.importMedia(
+      new File([new Uint8Array([137, 80, 78, 71])], 'harbor.png', { type: 'image/png' }),
+      'image/png',
+    );
+    assert.equal(uploaded.relativePath, 'imports/harbor.png');
 
-  permitted.add('studio.settings.save');
-  await saveCreationDefaults(remote.command, draft);
-  assert.equal(savedDefaults.topic, '海港晨光 · Web 首用');
+    const draft = {
+      ...structuredClone(initialSettings.params),
+      topic: '海港晨光 · Web 首用',
+      script: '清晨海风轻拂码头。',
+      materials: [uploaded],
+    };
+
+    const started = await submitProductionBatch(remote.command, draft);
+    assert.deepEqual(started.taskIds, ['09dbe9c3-23c7-4350-830a-59a5753ddb3e']);
+    assert.equal(settingsSavedCount, 0);
+    assert.equal(savedDefaults.topic, 'PC 默认主题');
+
+    await saveCreationDefaults(remote.command, draft);
+    assert.equal(settingsSavedCount, 1);
+    assert.equal(savedDefaults.topic, '海港晨光 · Web 首用');
+  } finally {
+    await server.close();
+  }
 });

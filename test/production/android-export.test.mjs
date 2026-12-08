@@ -113,26 +113,57 @@ test('Android delivery reports only the returned system name and never substitut
     });
     const { remoteProductionPlatform: createPlatform } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`);
     const reports = [];
-    const platform = createPlatform({ signal: new AbortController().signal, client: { integration: {
-      listCatalog: async () => [{ targetRef: 'pc', integrationId: 'moneyprinterturbo.production.v1', available: true, permittedOperations: ['media.read'] }],
-      invoke: async input => ({ status: 'completed', resultJson: JSON.stringify(part(JSON.parse(input.inputJson).offset)) }),
-    } } }, 'android', value => reports.push(value));
+    const fetchImpl = async (input) => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, '/api/studio/media');
+      assert.equal(url.searchParams.get('relativePath'), asset.relativePath);
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      return new Response(JSON.stringify(part(offset)), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const platform = createPlatform(
+      { signal: new AbortController().signal, client: {} },
+      'android',
+      value => reports.push(value),
+      { baseUrl: 'http://127.0.0.1:4123', fetchImpl },
+    );
     await platform.deliverAsset(asset);
     assert.deepEqual(reports.at(-1), { state: 'saved', ...(actualName ? { name: actualName } : {}), bytes: bytes.length });
     assert.notEqual(reports.at(-1).name, asset.name);
   }
 });
 
-test('a media gesture keeps its original permitted PC target even if the catalog selection changes later', async () => {
-  const requests = []; let catalogs = 0;
+test('a media gesture streams chunks over the studio tunnel and rejects once the Runtime scope ends', async () => {
+  const requests = [];
   const controller = new AbortController();
-  const platform = remoteProductionPlatform({ signal: controller.signal, client: { integration: {
-    listCatalog: async () => { catalogs++; return [{ targetRef: catalogs === 1 ? 'original-pc' : 'different-pc', integrationId: 'moneyprinterturbo.production.v1', available: true, permittedOperations: ['media.read'] }]; },
-    invoke: async input => { requests.push(input); assert.equal(input.operation, 'media.read'); return { status: 'completed', resultJson: JSON.stringify(part(JSON.parse(input.inputJson).offset)) }; },
-  } } }, 'web');
+  const fetchImpl = async (input, init) => {
+    if (init?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const url = new URL(String(input));
+    requests.push(url.pathname + url.search);
+    assert.equal(url.pathname, '/api/studio/media');
+    assert.equal(url.searchParams.get('relativePath'), asset.relativePath);
+    const offset = Number(url.searchParams.get('offset') ?? '0');
+    return new Response(JSON.stringify(part(offset)), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const platform = remoteProductionPlatform(
+    { signal: controller.signal, client: {} },
+    'web',
+    undefined,
+    { baseUrl: 'http://127.0.0.1:4123', fetchImpl },
+  );
   const result = await platform.openMedia(asset);
   try { assert.deepEqual(Buffer.from(await (await fetch(result.url)).arrayBuffer()), bytes); }
   finally { result.revoke(); }
-  assert.equal(catalogs, 1); assert.ok(requests.length > 1); assert.ok(requests.every(request => request.targetRef === 'original-pc'));
-  controller.abort(); await assert.rejects(platform.openMedia(asset)); assert.equal(catalogs, 1);
+  assert.ok(requests.length > 1);
+  const completedReads = requests.length;
+  controller.abort();
+  await assert.rejects(platform.openMedia(asset));
+  assert.equal(requests.length, completedReads);
 });
