@@ -25,6 +25,35 @@ import type { StudioSnapshot, BusinessReadiness } from '../src/production/task-s
 import { publicCreationParams } from '../src/production/task-summary.js';
 import { MediaRuntime, type Probe, type RenderResult } from './media-runtime.js';
 import { searchStock, publishVideo, pollPublication, validatePublication } from './business-services.js';
+const AI_SLOTS = {
+  text: 'main',
+  embed: 'embed',
+  narration: 'narration',
+  subtitle: 'subtitle',
+  voice: 'voice',
+  image: 'image',
+  video: 'video',
+  music: 'music',
+} as const;
+type AiSlotId = (typeof AI_SLOTS)[keyof typeof AI_SLOTS];
+function slotForJobSpec(spec: NimiLocalAppScenarioJobSpec): AiSlotId {
+  switch (spec.type) {
+    case 'speech-synthesize':
+      return AI_SLOTS.narration;
+    case 'speech-transcribe':
+      return AI_SLOTS.subtitle;
+    case 'voice-create':
+      return AI_SLOTS.voice;
+    case 'image-generate':
+      return AI_SLOTS.image;
+    case 'video-generate':
+      return AI_SLOTS.video;
+    case 'music-generate':
+      return AI_SLOTS.music;
+    default:
+      return AI_SLOTS.text;
+  }
+}
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as JsonValue;
 const missing = (e: unknown) =>
   /(?:NOT_FOUND|not-found|does not exist|not found|no such file)/i.test(
@@ -55,8 +84,10 @@ const aiIdentity = (
       s.resource?.oneofKind === 'local'
         ? s.resource.local.loadoutRef
         : s.resource?.oneofKind === 'cloud'
-          ? [s.resource.cloud.target.connectorRef, s.resource.cloud.target.providerModelTarget]
-          : null,
+          ? [s.resource.cloud.target.connectorRef, s.resource.cloud.target.target.provider, s.resource.cloud.target.target.modelId]
+          : s.resource?.oneofKind === 'external'
+            ? [s.resource.external.executor.executorRef, s.resource.external.target.targetRef]
+            : null,
     ]),
   ]);
 const mimeExt: Record<string, string> = {
@@ -83,17 +114,42 @@ export function mediaImport(name: unknown, mediaType: unknown, size: unknown): M
     throw new Error('请选择 256 MB 以内支持的媒体文件。');
   return { name, mediaType, size: Number(size) };
 }
+function selectionProfile(
+  snapshot: Awaited<ReturnType<NimiElectronAppBusinessServices['aiConfig']['get']>>,
+  capabilityContract: string,
+) {
+  const selected = snapshot.effectiveSelections.find((s) => s.capabilityContract === capabilityContract);
+  return (
+    selected?.capabilityProfile
+    ?? (selected?.resource?.oneofKind === 'local'
+      ? selected.resource.local.capabilityProfile
+      : selected?.resource?.oneofKind === 'cloud'
+        ? selected.resource.cloud.target.capabilityProfile
+        : selected?.resource?.oneofKind === 'external'
+          ? selected.resource.external.target.capabilityProfile
+          : undefined)
+  );
+}
 function musicProfile(snapshot: Awaited<ReturnType<NimiElectronAppBusinessServices['aiConfig']['get']>>, p: ProductionParams) {
-  const selected = snapshot.effectiveSelections.find((s) => s.capabilityContract === 'music.generate');
-  const input = selected?.resource?.oneofKind === 'local' ? selected.resource.local.musicInput
-    : selected?.resource?.oneofKind === 'cloud' ? selected.resource.cloud.target.musicInput : undefined;
-  const profile = input?.generation.find((r) => p.music === 'video'
-    ? ['optional', 'required'].includes(r.videoReferenceMode)
-    : r.videoReferenceMode !== 'required' && r.supportsInstrumental && r.lyricsMode !== 'required');
-  if (!profile) throw new Error(p.music === 'video'
-    ? '当前音乐资源不接受真实成片视频。请在 Nimi 配置支持视频条件的资源，或改选本地音乐。'
-    : '当前音乐资源未声明纯音乐输入支持。请在 Nimi 选择相应资源，或改选本地音乐。');
-  return profile;
+  const profile = selectionProfile(snapshot, 'music.generate');
+  const music = profile?.detail?.oneofKind === 'music' ? profile.detail.music : undefined;
+  const videoRole = profile?.inputRoles.find((r) => r.mediaKind === 'video');
+  if (p.music === 'video') {
+    if (!videoRole) {
+      throw new Error('当前音乐资源不接受真实成片视频。请在 Nimi 配置支持视频条件的资源，或改选本地音乐。');
+    }
+    return {
+      maxDurationSeconds: music?.maxDurationSeconds ?? 120,
+      maxVideoReferenceBytes: videoRole.maxItemBytes ?? 128 * 1024 * 1024,
+    };
+  }
+  if (!music || !music.supportsInstrumental || music.lyricsMode === 'required' || (videoRole && videoRole.minItems > 0)) {
+    throw new Error('当前音乐资源未声明纯音乐输入支持。请在 Nimi 选择相应资源，或改选本地音乐。');
+  }
+  return {
+    maxDurationSeconds: music.maxDurationSeconds ?? 120,
+    maxVideoReferenceBytes: videoRole?.maxItemBytes ?? 128 * 1024 * 1024,
+  };
 }
 export class ProductionController {
   private alive = true;
@@ -278,11 +334,19 @@ export class ProductionController {
     this.assertLive(signal);
     return { ...asset, name: input.name, mediaType: input.mediaType };
   }
+  private async readSlotSnapshot(slotId: AiSlotId) {
+    try {
+      return await this.services.aiConfig.get({ slotId });
+    } catch {
+      return await this.services.aiConfig.get();
+    }
+  }
   async start(input: unknown, seed?: Task) {
     await this.ready;
     const p = validateParams(input);
     this.assertLive();
     const configSnapshot = await this.services.aiConfig.get();
+    const narrationSnapshot = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
     if (['materials', 'video'].includes(p.stopAt)) {
       if (p.materialSource === 'local' && !p.materials.length) throw new Error('请先导入图片或视频素材。');
       if (['pexels', 'pixabay', 'coverr'].includes(p.materialSource)) {
@@ -292,11 +356,13 @@ export class ProductionController {
       }
     }
     if (p.stopAt === 'video' && p.musicVolume > 0 && p.music !== 'none') {
-      if (['ai', 'video'].includes(p.music)) musicProfile(configSnapshot, p);
+      if (['ai', 'video'].includes(p.music)) musicProfile(await this.readSlotSnapshot(AI_SLOTS.music), p);
       else if (!p.musicAssets.length) throw new Error('请先导入背景音乐。');
     }
     const revision = configSnapshot.revision;
     const configIdentity = aiIdentity(configSnapshot);
+    const narrationConfigRevision = narrationSnapshot.revision;
+    const narrationConfigIdentity = aiIdentity(narrationSnapshot);
     const ids: string[] = [];
     for (let variant = 0; variant < p.batch; variant++) {
       const now = new Date().toISOString();
@@ -307,6 +373,8 @@ export class ProductionController {
         params: p,
         configRevision: revision,
         configIdentity,
+        narrationConfigRevision,
+        narrationConfigIdentity,
         variant,
         state: 'queued',
         stage: 'script',
@@ -372,7 +440,9 @@ export class ProductionController {
     if (!['paused', 'failed', 'stopped'].includes(t.state)) throw new Error('该任务当前不可继续。');
     if (t.jobs.some((j) => ['submitting', 'uncertain'].includes(j.state) && !j.id && !j.submissionId))
       throw new Error('存在无 Job ID 的不确定提交。请先在 Nimi 确认执行情况；不能自动重新计费。');
-    const snapshot = await this.services.aiConfig.get();
+    const snapshot = t.configSlotId
+      ? await this.services.aiConfig.get({ slotId: t.configSlotId })
+      : await this.services.aiConfig.get();
     const revision = snapshot.revision;
     if (
       revision !== t.configRevision ||
@@ -382,6 +452,23 @@ export class ProductionController {
       throw new Error(
         'AI 配置已改变。原任务保留原配置语义；请显式创建新任务，已知 Job 可单独查询。',
       );
+    if (
+      !t.audio &&
+      STAGES.indexOf(t.params.stopAt) >= STAGES.indexOf('audio') &&
+      t.params.narration === 'auto' &&
+      t.narrationConfigRevision &&
+      t.configSlotId !== AI_SLOTS.narration
+    ) {
+      const narrationSnapshot = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
+      if (
+        narrationSnapshot.revision !== t.narrationConfigRevision ||
+        !t.narrationConfigIdentity ||
+        aiIdentity(narrationSnapshot) !== t.narrationConfigIdentity
+      )
+        throw new Error(
+          'AI 配置已改变。原任务保留原配置语义；请显式创建新任务，已知 Job 可单独查询。',
+        );
+    }
     t.state = 'queued';
     delete t.error;
     await this.save(t);
@@ -473,7 +560,9 @@ export class ProductionController {
   }
   private async config(t: Task, signal: AbortSignal) {
     this.assertLive(signal);
-    const snap = await this.services.aiConfig.get();
+    const snap = t.configSlotId
+      ? await this.services.aiConfig.get({ slotId: t.configSlotId })
+      : await this.services.aiConfig.get();
     this.assertLive(signal);
     if (
       snap.revision !== t.configRevision ||
@@ -520,7 +609,7 @@ export class ProductionController {
         ],
         maxTokens: 3000,
       },
-      { signal },
+      { signal, selection: { slotId: AI_SLOTS.text } },
     );
     this.assertLive(signal);
     if (task && attempt) {
@@ -600,10 +689,10 @@ export class ProductionController {
       await this.save(t);
       try {
         job = (
-          await this.services.ai.scenarioJobs.submit(
-            spec,
-            record.submissionId ? { clientSubmissionId: record.submissionId } : undefined,
-          )
+          await this.services.ai.scenarioJobs.submit(spec, {
+            selection: { slotId: slotForJobSpec(spec) },
+            ...(record.submissionId ? { clientSubmissionId: record.submissionId } : {}),
+          })
         ).job;
         record.id = job.jobId;
         record.state = 'known';
@@ -764,18 +853,27 @@ export class ProductionController {
     const narrationText = prepareNarrationText(script);
     const p = t.params;
     let voice = p.voice;
-    const config = await this.config(t, signal);
-    const synth = config.effectiveSelections.find(
-      (s) => s.capabilityContract === 'audio.synthesize',
-    );
-    const speechInput =
-      synth?.resource?.oneofKind === 'local'
-        ? synth.resource.local.speechInput
-        : synth?.resource?.oneofKind === 'cloud'
-          ? synth.resource.cloud.target.speechInput
-          : undefined;
-    let identityAudio: { artifactId: string } | undefined;
-    let performanceAudio: { artifactId: string; text: string } | undefined;
+    await this.config(t, signal);
+    const synthConfig = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
+    this.assertLive(signal);
+    if (
+      t.narrationConfigRevision &&
+      (synthConfig.revision !== t.narrationConfigRevision ||
+        !t.narrationConfigIdentity ||
+        aiIdentity(synthConfig) !== t.narrationConfigIdentity)
+    ) {
+      throw new Error('AI 配置已改变，任务暂停。原结果和 Job ID 已保留。');
+    }
+    const synthProfile = selectionProfile(synthConfig, 'audio.synthesize');
+    const speechProfile = synthProfile?.detail?.oneofKind === 'speech' ? synthProfile.detail.speech : undefined;
+    const identityRole = synthProfile?.inputRoles.find((r) => r.role === 'identity' && r.mediaKind === 'audio');
+    const performanceRole = synthProfile?.inputRoles.find((r) => r.role === 'performance' && r.mediaKind === 'audio');
+    const speechInputs: {
+      role: 'identity' | 'performance';
+      ref: { artifactId: string };
+      mediaKind: 'audio';
+      attributes?: { transcriptText: string };
+    }[] = [];
     const uploadReference = async (a: MediaAsset) => {
       validateAsset(a);
       // Explicit rate/channel conversion requires a canonical input. First
@@ -787,7 +885,8 @@ export class ProductionController {
       });
       this.assertLive(signal);
       if (!captured.audioInfo) throw new Error('参考音频准备没有返回真实时间轴。');
-      if (captured.audioInfo.frameCount > captured.audioInfo.sampleRateHz * speechInput!.maxReferenceDurationSeconds)
+      const maxRefSec = speechProfile?.maxReferenceDurationSeconds;
+      if (maxRefSec && captured.audioInfo.frameCount > captured.audioInfo.sampleRateHz * maxRefSec)
         throw new Error('参考音频时长超过所选资源的限制。');
       if (captured.audioInfo.sampleRateHz === 24000 && captured.audioInfo.channels === 1) return captured;
       return this.services.ai.artifacts.upload({
@@ -801,42 +900,46 @@ export class ProductionController {
       });
     };
     if (p.performanceReference) {
-      if (!speechInput?.supportsPerformanceAudio)
+      if (!performanceRole)
         throw new Error('当前合成资源未声明独立演绎音频支持。请在Nimi选择支持该输入的资源。');
-      if (
-        !p.performanceText.trim() ||
-        new TextEncoder().encode(p.performanceText).length > speechInput.maxPerformanceTextBytes
-      )
+      if (!p.performanceText.trim())
         throw new Error('演绎示范需要在资源限值内的真实逐字稿。');
       const uploaded = await uploadReference(p.performanceReference);
-      performanceAudio = { artifactId: uploaded.artifactId, text: p.performanceText };
+      speechInputs.push({
+        role: 'performance',
+        ref: { artifactId: uploaded.artifactId },
+        mediaKind: 'audio',
+        attributes: { transcriptText: p.performanceText },
+      });
     }
-    if (p.voiceReference && speechInput?.supportsIdentityAudio) {
+    let hasIdentityInput = false;
+    if (p.voiceReference && identityRole) {
       if (voice) throw new Error('参考声音与既有声音不能同时选择。');
       if (p.referenceText.trim()) throw new Error('当前资源的声音身份条件只接受音频，身份逐字稿不能被忽略。演绎逐字稿请填写在独立演绎栏。');
       const uploaded = await uploadReference(p.voiceReference);
-      identityAudio = { artifactId: uploaded.artifactId };
+      speechInputs.push({
+        role: 'identity',
+        ref: { artifactId: uploaded.artifactId },
+        mediaKind: 'audio',
+      });
+      hasIdentityInput = true;
     }
 
-    if (p.voiceReference && !identityAudio) {
+    if (p.voiceReference && !hasIdentityInput) {
       if (voice) throw new Error('参考声音与既有声音不能同时选择。');
-      const selected = config.effectiveSelections.find(
-        (s) => s.capabilityContract === 'voice.create',
-      );
-      const resource =
-        selected?.resource?.oneofKind === 'local'
-          ? selected.resource.local
-          : selected?.resource?.oneofKind === 'cloud'
-            ? selected.resource.cloud.target
-            : undefined;
-      const input = resource?.referenceAudioInput;
-      if (!input?.supportsBytes)
+      const voiceConfig = await this.readSlotSnapshot(AI_SLOTS.voice);
+      const voiceCap = selectionProfile(voiceConfig, 'voice.create');
+      const voiceSpeech = voiceCap?.detail?.oneofKind === 'speech' ? voiceCap.detail.speech : undefined;
+      const refRole = voiceCap?.inputRoles.find((r) => r.role === 'reference' && r.mediaKind === 'audio');
+      if (!refRole || refRole.carrierMode === 'https_url_only')
         throw new Error('当前声音创建资源不接受此本地音频；不会自动发布私有音频作为URI。');
-      if (!input.mimeTypes.length) throw new Error('当前声音创建资源未列举支持的音频格式，无法确认此输入。请选取已列明格式的资源。');
-      if (!input.mimeTypes.includes(p.voiceReference.mediaType)) throw new Error('参考音频格式不在当前声音资源声明的列表中。');
+      if (!refRole.acceptedMimeTypes.length)
+        throw new Error('当前声音创建资源未列举支持的音频格式，无法确认此输入。请选取已列明格式的资源。');
+      if (!refRole.acceptedMimeTypes.includes(p.voiceReference.mediaType))
+        throw new Error('参考音频格式不在当前声音资源声明的列表中。');
       if (
-        (input.textMode === 'unsupported' && p.referenceText.trim()) ||
-        (input.textMode === 'required' && !p.referenceText.trim())
+        (voiceSpeech?.referenceTextMode === 'unsupported' && p.referenceText.trim()) ||
+        (voiceSpeech?.referenceTextMode === 'required' && !p.referenceText.trim())
       )
         throw new Error('参考逐字稿与当前声音资源的输入要求不一致。');
       const file = await this.materialize(
@@ -844,17 +947,23 @@ export class ProductionController {
         `${t.id}/voice-reference.${mimeExt[p.voiceReference.mediaType]}`,
         signal,
       );
+      const uploadedRef = await this.services.ai.artifacts.upload({
+        mimeType: (p.voiceReference.mediaType === 'audio/x-wav' ? 'audio/wav' : p.voiceReference.mediaType) as 'audio/wav' | 'audio/mpeg' | 'audio/flac',
+        bytes: new Uint8Array(await readFile(path.join(this.media.paths.scratchRoot, file))),
+      });
       const { job, record } = await this.runJob(
         t,
         'voice-create',
         {
           type: 'voice-create',
           creationSource: 'reference-audio',
-          referenceAudio: {
-            type: 'bytes',
-            bytes: new Uint8Array(await readFile(path.join(this.media.paths.scratchRoot, file))),
-          },
-          referenceAudioMime: p.voiceReference.mediaType,
+          inputs: [
+            {
+              role: 'reference',
+              ref: { artifactId: uploadedRef.artifactId },
+              mediaKind: 'audio',
+            },
+          ],
           languageHints: [p.language],
           preferredName: p.topic.slice(0, 40),
           text: p.referenceText,
@@ -880,8 +989,7 @@ export class ProductionController {
         voiceRef: voice,
         timingMode: 'none',
         voiceRenderHints: null,
-        ...(identityAudio ? { identityAudio } : {}),
-        ...(performanceAudio ? { performanceAudio } : {}),
+        ...(speechInputs.length ? { inputs: speechInputs } : {}),
       },
       signal,
     );
@@ -933,12 +1041,21 @@ export class ProductionController {
         t.audio = await this.consumeFile(t, audioFile, 'audio', 'audio/wav', signal);
         t.audio.duration = info.duration;
       } else {
+        let canReusePreview = false;
+        if (p.narration === 'auto' && p.preview && p.previewKey) {
+          const narrationConfig = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
+          this.assertLive(signal);
+          const narrationIdentity = aiIdentity(narrationConfig);
+          const expectedNarrationIdentity = t.narrationConfigIdentity || narrationIdentity;
+          canReusePreview =
+            narrationIdentity === expectedNarrationIdentity &&
+            p.previewKey === narrationKey(p, t.script, narrationIdentity);
+        }
         const original =
           p.narration === 'upload'
             ? p.audio!
-            : p.preview &&
-                p.previewKey === narrationKey(p, t.script, t.configIdentity || t.configRevision)
-              ? p.preview
+            : canReusePreview
+              ? p.preview!
               : await this.synthesize(t, t.script, signal);
         const originalFile = await this.materialize(
           original,
@@ -974,6 +1091,12 @@ export class ProductionController {
       const words: Task['words'] = [];
       const raw: unknown[] = [];
       for (const [i, chunk] of split.chunks.entries()) {
+        const uploadedChunk = await this.services.ai.artifacts.upload({
+          mimeType: 'audio/wav',
+          bytes: new Uint8Array(
+            await readFile(path.join(this.media.paths.scratchRoot, chunk.file)),
+          ),
+        });
         const { job, record } = await this.runJob(
           t,
           `transcription-${i}`,
@@ -984,12 +1107,13 @@ export class ProductionController {
             timestamps: true,
             prompt: '',
             responseFormat: '',
-            audioSource: {
-              type: 'bytes',
-              bytes: new Uint8Array(
-                await readFile(path.join(this.media.paths.scratchRoot, chunk.file)),
-              ),
-            },
+            inputs: [
+              {
+                role: 'source',
+                ref: { artifactId: uploadedChunk.artifactId },
+                mediaKind: 'audio',
+              },
+            ],
           },
           signal,
         );
@@ -1042,16 +1166,12 @@ export class ProductionController {
               aspectRatio: p.aspect,
               quality: '',
               style: '',
-              referenceImages: [],
-              referenceImageArtifactId: '',
-              mask: '',
-              responseFormat: '',
             };
           else {
-            const content: Extract<
+            const inputs: Extract<
               NimiLocalAppScenarioJobSpec,
               { type: 'video-generate' }
-            >['content'][number][] = [];
+            >['inputs'][number][] = [];
             const refs = p.videoMode === 't2v' ? [] : p.materials.filter((a) => a.mediaType.startsWith('image/'));
             if (p.videoMode !== 't2v' && !refs.length)
               throw new Error('图生视频需要导入参考图片。');
@@ -1067,15 +1187,15 @@ export class ProductionController {
                 mimeType: a.mediaType as 'image/png',
                 bytes: new Uint8Array(Buffer.concat(chunks)),
               });
-              content.push({
-                type: 'artifact-ref',
+              inputs.push({
                 role:
                   p.videoMode === 'i2v-reference'
-                    ? 'reference-image'
+                    ? 'reference'
                     : j === 0
-                      ? 'first-frame'
-                      : 'last-frame',
-                artifactId: uploaded.artifactId,
+                      ? 'first_frame'
+                      : 'last_frame',
+                ref: { artifactId: uploaded.artifactId },
+                mediaKind: 'image',
               });
               if (p.videoMode === 'i2v-first-frame') break;
             }
@@ -1084,11 +1204,11 @@ export class ProductionController {
               prompt: `${term}. ${p.topic}`,
               negativePrompt: '',
               mode: p.videoMode,
-              content,
+              inputs,
               options: {
                 resolution: p.videoResolution,
                 ratio: p.aspect,
-                durationSec: p.videoDuration,
+                durationSeconds: p.videoDuration,
                 generateAudio: p.generateAudio,
               },
             };
@@ -1132,7 +1252,7 @@ export class ProductionController {
       await this.config(t, signal);
       const result = await this.services.ai.scenario.execute(
         { type: 'text-embed', inputs: [t.script, ...t.materials.map((a) => a.source || a.name)] },
-        { signal },
+        { signal, selection: { slotId: AI_SLOTS.embed } },
       );
       if (
         result.output.type !== 'text-embed' ||
@@ -1180,7 +1300,8 @@ export class ProductionController {
           ];
         music = await this.materialize(a, `${t.id}/music.${mimeExt[a.mediaType]}`, signal);
       } else {
-        const snapshot = await this.config(t, signal);
+        await this.config(t, signal);
+        const snapshot = await this.readSlotSnapshot(AI_SLOTS.music);
         const profile = musicProfile(snapshot, p);
         let videoReference: { artifactId: string } | undefined;
         if (p.music === 'video') {
@@ -1277,13 +1398,17 @@ export class ProductionController {
     text = text.trim();
     const p = validateParams({ ...(input as object), script: text });
     if (!this.media.availability().available) throw new Error('媒体运行条件不完整，请先准备 Python 与 FFmpeg。');
-    const config = await this.services.aiConfig.get();
+    const config = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
+    const narrationIdentity = aiIdentity(config);
     const now = new Date().toISOString();
     const t: Task = {
       id: randomUUID(),
       params: p,
       configRevision: config.revision,
-      configIdentity: aiIdentity(config),
+      configIdentity: narrationIdentity,
+      configSlotId: AI_SLOTS.narration,
+      narrationConfigRevision: config.revision,
+      narrationConfigIdentity: narrationIdentity,
       variant: 0,
       createdAt: now,
       updatedAt: now,
@@ -1303,7 +1428,7 @@ export class ProductionController {
     const control = new AbortController();
     this.previewWork.set(t.id, control);
     await this.save(t);
-    const result = this.finishPreview(t, p, text, originalScript, aiIdentity(config), control);
+    const result = this.finishPreview(t, p, text, originalScript, narrationIdentity, control);
     // Remote clients read the persisted task; a lost connection must not repeat synthesis.
     void result.catch(() => undefined);
     return { taskId: t.id, result };
