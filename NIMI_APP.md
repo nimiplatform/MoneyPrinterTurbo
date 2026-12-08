@@ -1,38 +1,23 @@
 # MoneyPrinterTurbo
 
-输入主题或手工脚本，选择画面与配音，制作带字幕的短视频。你可以检查脚本、音频、字幕和成片各阶段的结果，再决定是否继续。
+Turn an idea, a script, or a collection of images into a 1080p short film. Stop after a script or voiceover to review it, edit timed captions, or render several versions of the same project.
 
-## 制作第一条视频
+## Make your first short film
 
-1. 在 Windows x64 电脑上从 Nimi Home 打开本 App，在「AI 配置」中按需为脚本生成、语音合成、带时间戳的转写、图片/视频素材或配乐选择本地或云端 Nimi 资源。
-2. 输入主题生成脚本，或直接填写自己的脚本。选择 9:16、16:9 或 1:1 的 1080p 输出画幅，并选用本地素材、Nimi AI 素材或已配置的库存素材服务。
-3. 选择自动配音、上传配音或无配音，设置图片动效（缓慢放大或静止画面）、转场、字幕样式、背景音乐与批量变体/结束阶段。
-4. 检查各阶段产物与字幕，可校对时间轴后复用音频重新成片，预览满意后保存所需的 MP4 和字幕文件。
+1. On a Windows x64 PC, open MoneyPrinterTurbo from Nimi Home. In **AI Config** (AI 配置), select local or cloud models for the script, narration, or visuals you want to generate.
+2. In **Create** (创作), enter a topic or paste a script. Pick portrait, landscape, or square framing. Import your pictures and clips or choose a configured stock library or AI source. Generate narration, upload a recording, or choose a silent film and set its duration.
+3. Select **Make Video** (制作视频). Follow the stages in the preview panel and play the finished MP4. To review the writing or voiceover first, pick an earlier stopping point. Open **Production History** (制作记录) to revisit the task and its files.
 
-手工脚本会跳过脚本生成，上传配音会跳过语音合成。自动配音在合成前会自动清理表情符号与停顿标签（如 `[pause: 2s]`、`（停顿2秒）`），避免朗读表情名称或标签原文。逐词字幕需要提供真实时间对齐的转写能力；普通文字转写不能替代。含阿拉伯字母的字幕会自动按连写和从右到左方向排版。独立演绎参考音频与按成片画面配乐需要所选 Nimi 资源明确支持，不会被普通克隆或纯文本配乐替代。当前原生安装包面向 Windows x64 桌面端。
+Word-level subtitles require a transcription model that provides word timing. For reference voices, choose a compatible model and a recording you have permission to use. You can correct subtitle text and timing and render again with the original soundtrack. Review a paused task before choosing to resume it.
 
-## 从 Web 或 Android 使用
+## Work from a browser or Android device
 
-从 Web 或 Android 远程连接电脑上的工作区，需要电脑端安装并运行 **MoneyPrinterTurbo 0.1.1 或更高版本** 及支持当前远程直连的新版 Nimi Home（早期 0.1.0 仅包含基础自动化接口，不支持远程工作区）。
+Keep Nimi Home and the desktop app running on your connected PC. Select it as your primary computer and enable remote access in Home. Open the web app and sign in with the same Nimi account. On first use, approve the source in Home. Give the browser or phone the operations you need to read project settings and history, import footage, start a render, and read its results. [Open the app page](https://nimi.ai/apps/moneyprinterturbo)
 
-首次从浏览器连接时：
+The web model settings control script rewrites and social copy written in the browser. The PC's model choices control the video production pipeline. During a temporary disconnection you can keep editing a draft and submit it when connected again. Signing out or closing the page discards unsaved edits. Each remote media transfer supports files up to 256 MB. On Android, use the system picker to save a file or the share sheet to send it to another app.
 
-1. 在电脑上保持 Nimi Home 和 MoneyPrinterTurbo 运行，在 Home「连接与接入」中确认本机已设为账号的「此电脑 · 主 Runtime」并开启远程接入。
-2. 打开 https://nimi.ai/apps/moneyprinterturbo 点击「在浏览器打开」（直达 https://moneyprinterturbo.nimi.xyz），使用同一 Nimi 账号登录，首次连接时在电脑端 Home 确认允许该来源。
-3. 在电脑端 Nimi Home →「集成」中，为 `MoneyPrinterTurbo video production` 勾选允许此客户端使用的操作：
-   - **首用制作与读回核心权限**：`studio.settings`（读取创作参数）、`studio.snapshot`（读取任务列表）、`media.upload`（导入本地图片/音视频素材）、`media.read`（预览与下载成片及阶段文件）、`create`（提交制作任务）、`task`（查看任务进度与结果），以及 `studio.settings.save`（保存默认创作参数；0.1.1 网页版点击「制作视频」时也会先调用该权限，0.1.2 起仅在点击「保存创作参数」时需要）。
-   - **试听、任务控制与校对重制权限（按需开启）**：`preview.start`（配音试听）、`cancel`（停止任务）、`resume`（继续暂停任务）、`cues.save`（保存字幕校对）、`regenerate`（按校对字幕重新成片）、`jobs`（查看底层任务记录）。
+## Data, accounts, and help
 
-Web 和 Android 通过已获准的集成操作读取同一 PC 工作区的任务，不会因相同应用标识直接共享不同注册主体的私有存储。连接后可以导入素材、改写脚本、发起制作、停止任务、校对字幕、查看阶段结果和下载保存成片；窄屏可用「任务与结果」直接查看进度。Android 的「保存成片」和阶段产物按钮使用系统保存位置选择器，「分享」另行交给你选择的应用；取消不会删除 PC 原件，只有完整保存到所选位置后才显示已保存。单个远端媒体文件上限为 256 MB，更大的成片请在 PC 打开。
+Projects, imported media, and rendered files are stored in this app's Nimi storage on your primary PC. When you choose a cloud model, the inputs needed for that operation go to the selected service. Optional Pexels, Pixabay, Coverr, and Upload-Post accounts are configured in **Business Settings** on the PC, where their keys stay. Review the work, account, and audience on the PC before confirming an external publication.
 
-断线期间可查看已读取结果、保留当前页面编辑；重连不自动重新提交任务。进入系统保存位置选择器前，文件已经完整接收到手机；之后的本机保存可以在连接恢复时显示结果。设备需要足够空间存放临时文件和目标文件。页面关闭或应用进程结束会丢失尚未保存的编辑，请先保存创作参数。PC 重开后未完成任务会暂停，需检查原记录后明确继续。业务服务密钥、社交账号设置与 Upload-Post 发布只在 PC 操作。
-
-## 数据与外部服务
-
-任务记录、阶段产物与导入媒体保存在该 PC 工作区的 Nimi App 存储中。AI 资源由 Nimi 管理，选择云端资源时会把本次任务需要的输入发送给所选服务。库存素材服务（Pexels、Pixabay、Coverr）与 Upload-Post 账号在 PC App 的业务设置中单独配置，密钥不会发送给浏览器或移动端。
-
-发布到外部平台需要你在 PC 核对文案、账号和目标平台并明确确认。制作完成与上传成功是独立结果。重开应用时，未完成队列不会盲目重做；查看已有结果后再决定继续。
-
-## 许可与帮助
-
-本应用基于开源项目 https://github.com/harry0703/MoneyPrinterTurbo 适配，沿用 MIT 许可协议。如需帮助，请通过 https://github.com/nimiplatform/MoneyPrinterTurbo/issues 反馈任务阶段、输入方式与错误提示，避免分享私人素材和服务密钥。
+For help, share the failed stage and error message and keep credentials and private media out of reports. MoneyPrinterTurbo for Nimi is based on the MIT-licensed upstream project. [Report a problem](https://github.com/nimiplatform/MoneyPrinterTurbo/issues) · [Upstream project](https://github.com/harry0703/MoneyPrinterTurbo)

@@ -1,111 +1,225 @@
+schema_version: 2
 app_id: moneyprinterturbo.studio
 public_slug: moneyprinterturbo
-display_name: MoneyPrinterTurbo
-version: 0.1.2
 profile: standalone
 manifest_role: submitted-input
+carriers:
+  - native
+  - web
+  - mobile
+surface_tone: light
+access_mode: auth-required
+locales:
+  en:
+    display_name: MoneyPrinterTurbo
+    summary: Write in the browser or on your PC, then combine pictures, clips, narration, and timed captions. Your primary PC renders the 1080p video and keeps the MP4 and intermediate files ready to preview or save.
+  zh:
+    display_name: MoneyPrinterTurbo
+    summary: 在电脑或浏览器中编写脚本，搭配图片、视频、配音和定时字幕。让主电脑完成 1080p 渲染，随后预览或保存 MP4 和阶段素材。
 app_access:
   - runtime.consume
+  - remote.tunnel
   - integration.provide
-  - integration.consume
-capability_contract_refs:
-  - text.generate
-  - text.embed
-  - audio.synthesize
-  - audio.transcribe
-  - image.generate
-  - video.generate
-  - voice.create
-  - music.generate
-required_standardized_feature_refs: []
+ai_slots:
+  - slot_id: main
+    capability_contract: text.generate
+    label: Script & Copy
+    description: Generate or rewrite short-video scripts, visual search keywords, and social post copy.
+    required: true
+  - slot_id: embed
+    capability_contract: text.embed
+    label: Material Matching
+    description: Rank footage against the narration script using semantic embeddings.
+    required: false
+  - slot_id: narration
+    capability_contract: audio.synthesize
+    label: Narration Voice
+    description: Synthesize voiceover narration and audio previews.
+    required: false
+  - slot_id: subtitle
+    capability_contract: audio.transcribe
+    label: Subtitle Alignment
+    description: Transcribe narration audio with word-level timing for captions.
+    required: false
+  - slot_id: voice
+    capability_contract: voice.create
+    label: Reference Voice
+    description: Create a reusable voice identity from reference audio.
+    required: false
+  - slot_id: image
+    capability_contract: image.generate
+    label: AI Images
+    description: Generate still visual frames from script keywords.
+    required: false
+  - slot_id: video
+    capability_contract: video.generate
+    label: AI Video Clips
+    description: Generate motion clips from text prompts or reference frames.
+    required: false
+  - slot_id: music
+    capability_contract: music.generate
+    label: Background Music
+    description: Generate instrumental or video-conditioned background soundtracks.
+    required: false
+remote_access:
+  mode: pc-app-tunnel
+  routes:
+    - path: /api/studio/snapshot
+      methods: [GET]
+      kind: http
+    - path: /api/studio/settings
+      methods: [GET, POST]
+      kind: http
+    - path: /api/studio/tasks
+      methods: [POST]
+      kind: http
+    - path: /api/studio/tasks/:id
+      methods: [GET]
+      kind: http
+    - path: /api/studio/tasks/:id/cancel
+      methods: [POST]
+      kind: http
+    - path: /api/studio/tasks/:id/resume
+      methods: [POST]
+      kind: http
+    - path: /api/studio/tasks/:id/regenerate
+      methods: [POST]
+      kind: http
+    - path: /api/studio/tasks/:id/jobs
+      methods: [GET]
+      kind: http
+    - path: /api/studio/tasks/:id/cues
+      methods: [PUT]
+      kind: http
+    - path: /api/studio/tasks/:id/artifacts/:name
+      methods: [GET]
+      kind: http
+    - path: /api/studio/preview
+      methods: [POST]
+      kind: http
+    - path: /api/studio/media
+      methods: [GET]
+      kind: http
+    - path: /api/studio/media/upload
+      methods: [POST]
+      kind: http
 storage_policy:
   kind: nimi-mediated-default
+build:
+  output_dir: dist-web
+  build_command: pnpm run build:web
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/moneyprinterturbo-nimi-app-shell-win32-x64
+      runtime_entry: payload/moneyprinterturbo-nimi-app-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/moneyprinterturbo-nimi-app-shell-darwin-arm64
+      runtime_entry: payload/moneyprinterturbo-nimi-app-shell.app/Contents/MacOS/moneyprinterturbo-nimi-app-shell
+      build_command: pnpm run build:electron:production
 metadata:
-  summary: 输入主题或手工脚本，结合本地、库存或 AI 素材、自动配音与真实时间轴字幕，制作可逐阶段检查的 1080p 短视频。
   icon: assets/app-icon.png
   release_notes: RELEASE_NOTES.md
   author: nimiplatform
   homepage_url: https://github.com/nimiplatform/MoneyPrinterTurbo
   support_url: https://github.com/nimiplatform/MoneyPrinterTurbo/issues
   storefront:
-    category: video-media
-    default_locale: zh
+    schema_version: 2
+    default_locale: en
+    primary_genre: video-media
+    secondary_genres: [creative-studio]
+    tag_ids: [video, text, voice, audio, image]
+    brand:
+      accent_color: '#103D37'
+      surface_tone: dark
     locales:
-      zh:
-        tags:
-          - 短视频制作
-          - AI 配音
-          - 逐词字幕
-          - 批量成片
-          - 跨端工作区
-        highlights:
-          - title: 脚本、画面与配音全流程编排
-            description: 支持主题生成或手工脚本、9:16 / 16:9 / 1:1 三种 1080p 画幅，以及本地、库存与 Nimi AI 素材自由组合。
-          - title: 真实时间轴字幕与手工校对
-            description: 基于真实音频转写生成句级或逐词弹跳字幕，支持阿拉伯语连写排版、时间轴校对并复用音频直接重新成片。
-          - title: 分阶段检查与可控批量队列
-            description: 可在脚本、配音、字幕、素材或成片任一阶段停靠检查产物，支持批量变体制作、暂停恢复与原 Job 查询。
-          - title: PC 持久工作区与远程直连
-            description: 任务与素材保存在主 PC 的 Nimi 存储中；Web 与 Android 可通过获准集成远程发起制作、校对并保存成片。
       en:
-        display_name: MoneyPrinterTurbo
-        summary: Turn a topic or script into 1080p short videos with local, stock, or AI visuals, narration, and time-aligned subtitles—inspectable at every stage.
-        introduction: NIMI_APP.en.md
-        tags:
-          - Short Video
-          - AI Voiceover
-          - Aligned Subtitles
-          - Batch Production
-          - Remote Workspace
+        tagline: Turn scripts and footage into short films
         highlights:
-          - title: End-to-End Short Video Pipeline
-            description: Start from a topic or your own script in 9:16, 16:9, or 1:1 1080p, combining local files, stock libraries, or Nimi AI visuals.
-          - title: Time-Aligned Subtitles & Cue Editing
-            description: Generate sentence or word-by-word pop subtitles from real transcription timestamps, refine cues, and re-render without rerunning AI.
-          - title: Stage-by-Stage Inspection & Batch Queue
-            description: Stop at script, audio, subtitle, materials, or final video, inspect every artifact, run batch variants, and explicitly resume paused jobs.
-          - title: PC-Owned Storage & Remote Access
-            description: Keep projects, media, and external service keys on your PC while connecting from Web or Android via approved Integration permissions.
+          - id: create
+            title: Start with a topic or your own script
+            description: Frame your footage and choose narration or silence. Stop at an intermediate stage to review the writing, audio, or visuals.
+            showcase_id: creation
+          - id: playback
+            title: Play the finished film from your history
+            description: Queue a render from the browser, let your PC finish it, and return to the same record for the video, script, and soundtrack.
+            showcase_id: result
+          - id: models
+            title: Choose the models for your process
+            description: Rewrite narration with a local or cloud model in the browser. Configure the PC separately for voice, subtitles, and generated visuals.
+            showcase_id: models
+      zh:
+        tagline: 把脚本和素材剪成一条短片
+        introduction_file: NIMI_APP.zh.md
+        highlights:
+          - id: create
+            title: 从主题或自己的脚本开始
+            description: 选择画幅，导入素材，启用旁白或保留安静画面。生成过程可以停在选定的阶段供你检查。
+            showcase_id: creation
+          - id: playback
+            title: 从制作记录取回成片
+            description: 在网页提交任务，在电脑上渲染。回来时打开同一条记录即可播放视频，也可保存脚本、音轨和成片。
+            showcase_id: result
+          - id: models
+            title: 为创作选择模型
+            description: 在网页工作区改写旁白，按需选择本机或云端资源。电脑端独立配置制作任务使用的配音、字幕和画面资源。
+            showcase_id: models
     media:
-      cover:
-        path: assets/storefront/cover.webp
-      gallery:
-        - id: workspace-create
-          kind: image
-          path: assets/storefront/cover.webp
+      capsule_wide:
+        default: assets/storefront/film-reel-capsule.webp
+        alt:
+          zh: MoneyPrinterTurbo 的深绿色胶片标志和花朵底片
+          en: The MoneyPrinterTurbo film mark beside a strip of poppy frames
+      hero_banner:
+        default: assets/storefront/film-reel-hero.webp
+        focal_point: { x: 0.73, y: 0.48 }
+        alt:
+          zh: 深绿工作台上，橙红虞美人映在卷曲的胶片上
+          en: An orange poppy on a curling strip of film on a dark green workbench
+      showcase:
+        - id: result
+          kind: poster
+          default: assets/storefront/web-result.webp
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          title:
+            zh: '在制作记录中播放成片'
+            en: 'Play your finished film'
           caption:
-            zh: 创作工作台与实时成片预览：编辑主题与脚本，右侧同步查看六阶段进度及带字幕的 1080p 成片
-            en: "Creation studio & live video preview: edit topic and script while inspecting six-stage progress and subtitled 1080p output"
-        - id: studio-media
-          kind: image
-          path: assets/storefront/studio-media.webp
+            zh: '打开刚完成的六秒横屏短片，在网页中播放或保存电脑渲染的成片。'
+            en: 'A six-second landscape film rendered on the PC plays from its saved record in the browser.'
+          alt:
+            zh: '工作区列出已完成的胶片花卉短片，右侧播放器显示橙红花朵和胶卷。'
+            en: 'The browser shows a completed project and a video player with the red poppy film.'
+        - id: creation
+          kind: poster
+          default: assets/storefront/web-create.webp
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          title:
+            zh: '编辑脚本并导入素材'
+            en: 'Prepare your script and footage'
           caption:
-            zh: 画面与素材编排：选择 9:16 / 16:9 / 1:1 画幅、本地或库存/AI 素材与剪辑参数，右侧查看配音及全部阶段产物
-            en: "Visuals & stage artifacts: choose 9:16 / 16:9 / 1:1 output, local/stock/AI media, clip settings, audio preview, and every generated file"
-        - id: subtitle-cues
-          kind: image
-          path: assets/storefront/subtitle-cues.webp
+            zh: '用网页模型改写脚本，选择横屏画幅，再把合成图片交给电脑工作区制作。'
+            en: 'Rewrite the narration in the browser and send the landscape project with its synthetic image to the PC.'
+          alt:
+            zh: '创作页展示短片参数、导入的胶片图片和制作入口。'
+            en: 'Production settings show the imported poppy image and controls for creating a video.'
+        - id: models
+          kind: poster
+          default: assets/storefront/web-models.webp
+          target_carrier: hosted-web
+          is_fictional_sample: false
+          title:
+            zh: '查看当前可用的模型'
+            en: 'Review your model choices'
           caption:
-            zh: 字幕样式与手工校对：配置句级/逐词动效与圆角背景，直接微调每条时间轴并复用音频重新成片
-            en: "Subtitle styling & cue proofreading: configure sentence/word-by-word motion and rounded pills, refine timestamps, and re-render without rerunning AI"
-        - id: history-artifacts
-          kind: image
-          path: assets/storefront/history-artifacts.webp
-          caption:
-            zh: 制作记录与分阶段恢复：管理多画幅历史任务，查看成片预览与暂停状态，不自动重放未完成队列
-            en: "Production history & explicit recovery: browse multi-aspect tasks, preview finished renders, and inspect paused runs without automatic replay"
-        - id: ai-config
-          kind: image
-          path: assets/storefront/ai-config.webp
-          caption:
-            zh: Nimi AI 配置：按脚本、配音、逐词转写、画面与配乐分项绑定本机或云端模型资源，凭据由 Nimi 统一托管
-            en: "Nimi AI Config: assign local or cloud resources per capability—script, voiceover, aligned transcription, visuals, and music—managed by Nimi"
-        - id: business-settings
-          kind: image
-          path: assets/storefront/business-settings.webp
-          caption:
-            zh: PC 端业务设置：按需配置 Pexels、Pixabay、Coverr 与 Upload-Post 账户及目标平台，密钥仅留存在本机 PC
-            en: "PC-only business settings: optionally configure Pexels, Pixabay, Coverr, and Upload-Post accounts and target platforms locally on your PC"
+            zh: '一键应用本机模型后，可按能力检查选择并调整设置。'
+            en: 'After applying local models, review or change individual capabilities in the model settings.'
+          alt:
+            zh: '网页模型配置列出文本、语音和图像能力的选择状态。'
+            en: 'The web model settings list the selected resources for text, speech, and image tasks.'
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:1450
