@@ -18,9 +18,16 @@ export function assembleCues(
       cues.push({ text: word.text, start: word.startSeconds, end: word.endSeconds });
       continue;
     }
+    // A transcription can time the closing punctuation as a separate token.
+    if (current && /^[\p{Pe}\p{Pf}”’»]+$/u.test(word.text.trim())) {
+      current.text += word.text.trim();
+      current.end = word.endSeconds;
+      continue;
+    }
     if (
       current &&
-      (word.startSeconds - current.end > 0.7 ||
+      (/[。！？.!?][\p{Pe}\p{Pf}”’»]*$/u.test(current.text) ||
+        word.startSeconds - current.end > 0.7 ||
         current.text.length > 30 ||
         word.endSeconds - current.start > 5)
     ) {
@@ -34,10 +41,6 @@ export function assembleCues(
           ? word.text
           : ' ' + word.text;
       current.end = word.endSeconds;
-    }
-    if (/[。！？.!?]$/.test(word.text)) {
-      cues.push(current);
-      current = null;
     }
   }
   if (current) cues.push(current);

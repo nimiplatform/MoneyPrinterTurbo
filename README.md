@@ -1,6 +1,6 @@
 # MoneyPrinterTurbo for Nimi
 
-The Windows desktop project uses upstream MoneyPrinterTurbo [v1.3.11](https://github.com/harry0703/MoneyPrinterTurbo/releases/tag/v1.3.11), commit `3482168e8958a73c48656634c750a5ce459224df`. The media worker validates background audio by decoding actual packets and fills composite backgrounds one row at a time. Nimi owns model access, while the App owns the video project and render queue.
+The Windows desktop project uses upstream MoneyPrinterTurbo [v1.3.12](https://github.com/harry0703/MoneyPrinterTurbo/releases/tag/v1.3.12), commit `eebdcbc7eaa3fe9b9a1c6df1d2f7cc9a3a381375`. The media worker measures clip coverage from written frames, keeps closing punctuation with its subtitle, validates background audio by decoding actual packets and fills composite backgrounds one row at a time. Nimi owns model access, while the App owns the video project and render queue.
 
 For local development of App 0.1.2, the workspace overrides resolve SDK 0.24.0-rc.19, Kit and its Windows binding 0.24.0-rc.31, and App Tools 0.16.0-rc.36 from the shared `pc-wave-tarballs` directory in the sibling Nimi checkout. The lockfile uses nimi-coding 0.7.1, Electron 45.4.1 and Vite 8.4.1.
 
