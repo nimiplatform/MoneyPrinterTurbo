@@ -943,9 +943,10 @@ export class ProductionController {
         `${t.id}/voice-reference.${mimeExt[p.voiceReference.mediaType]}`,
         signal,
       );
-      const uploadedRef = await this.services.ai.artifacts.upload({
+      const uploadedRef = await this.services.ai.artifacts.uploadStream({
         mimeType: (p.voiceReference.mediaType === 'audio/x-wav' ? 'audio/wav' : p.voiceReference.mediaType) as 'audio/wav' | 'audio/mpeg' | 'audio/flac',
-        bytes: new Uint8Array(await readFile(path.join(this.media.paths.scratchRoot, file))),
+        signal,
+        body: new Uint8Array(await readFile(path.join(this.media.paths.scratchRoot, file))),
       });
       const { job, record } = await this.runJob(
         t,
@@ -1087,9 +1088,10 @@ export class ProductionController {
       const words: Task['words'] = [];
       const raw: unknown[] = [];
       for (const [i, chunk] of split.chunks.entries()) {
-        const uploadedChunk = await this.services.ai.artifacts.upload({
+        const uploadedChunk = await this.services.ai.artifacts.uploadStream({
           mimeType: 'audio/wav',
-          bytes: new Uint8Array(
+          signal,
+          body: new Uint8Array(
             await readFile(path.join(this.media.paths.scratchRoot, chunk.file)),
           ),
         });
@@ -1179,9 +1181,10 @@ export class ProductionController {
               });
               const chunks: Uint8Array[] = [];
               for await (const c of read.body) chunks.push(c);
-              const uploaded = await this.services.ai.artifacts.upload({
+              const uploaded = await this.services.ai.artifacts.uploadStream({
                 mimeType: a.mediaType as 'image/png',
-                bytes: new Uint8Array(Buffer.concat(chunks)),
+                signal,
+                body: new Uint8Array(Buffer.concat(chunks)),
               });
               inputs.push({
                 role:
@@ -1328,9 +1331,10 @@ export class ProductionController {
           );
           if (bytes.length > profile.maxVideoReferenceBytes)
             throw new Error('真实条件视频超出所选资源的字节限值；原视频已保留。');
-          const uploaded = await this.services.ai.artifacts.upload({
+          const uploaded = await this.services.ai.artifacts.uploadStream({
             mimeType: 'video/mp4',
-            bytes,
+            body: bytes,
+            signal,
           });
           videoReference = { artifactId: uploaded.artifactId };
         }

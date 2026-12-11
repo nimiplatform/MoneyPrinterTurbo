@@ -133,8 +133,12 @@ function createHarness(options = {}) {
         },
       },
       artifacts: {
-        async upload() {
+        async uploadStream({ body, mimeType, signal }) {
           if (options.allowArtifactUpload) {
+            assert.equal(mimeType, 'audio/wav');
+            assert.deepEqual(Buffer.from(body), Buffer.from('STT_CHUNK_WAV'));
+            assert.ok(signal instanceof AbortSignal);
+            signal.throwIfAborted();
             return { artifactId: `uploaded-${++jobCounter}` };
           }
           throw new Error('Unexpected artifact upload');

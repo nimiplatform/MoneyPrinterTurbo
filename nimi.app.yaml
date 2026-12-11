@@ -151,7 +151,6 @@ metadata:
             showcase_id: models
       zh:
         tagline: 把脚本和素材剪成一条短片
-        introduction_file: NIMI_APP.zh.md
         highlights:
           - id: create
             title: 从主题或自己的脚本开始
