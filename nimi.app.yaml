@@ -145,10 +145,6 @@ metadata:
             title: Play the finished film from your history
             description: Queue a render from the browser, let your PC finish it, and return to the same record for the video, script, and soundtrack.
             showcase_id: result
-          - id: models
-            title: Choose the models for your process
-            description: Rewrite narration with a local or cloud model in the browser. Configure the PC separately for voice, subtitles, and generated visuals.
-            showcase_id: models
       zh:
         tagline: 把脚本和素材剪成一条短片
         highlights:
@@ -160,10 +156,6 @@ metadata:
             title: 从制作记录取回成片
             description: 在网页提交任务，在电脑上渲染。回来时打开同一条记录即可播放视频，也可保存脚本、音轨和成片。
             showcase_id: result
-          - id: models
-            title: 为创作选择模型
-            description: 在网页工作区改写旁白，按需选择本机或云端资源。电脑端独立配置制作任务使用的配音、字幕和画面资源。
-            showcase_id: models
     media:
       capsule_wide:
         default: assets/storefront/film-reel-capsule.webp
@@ -205,20 +197,6 @@ metadata:
           alt:
             zh: '创作页展示短片参数、导入的胶片图片和制作入口。'
             en: 'Production settings show the imported poppy image and controls for creating a video.'
-        - id: models
-          kind: poster
-          default: assets/storefront/web-models.webp
-          target_carrier: hosted-web
-          is_fictional_sample: false
-          title:
-            zh: '查看当前可用的模型'
-            en: 'Review your model choices'
-          caption:
-            zh: '一键应用本机模型后，可按能力检查选择并调整设置。'
-            en: 'After applying local models, review or change individual capabilities in the model settings.'
-          alt:
-            zh: '网页模型配置列出文本、语音和图像能力的选择状态。'
-            en: 'The web model settings list the selected resources for text, speech, and image tasks.'
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:1450
