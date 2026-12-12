@@ -6,6 +6,7 @@ export type StudioCommand =
   | 'snapshot'
   | 'task'
   | 'settings'
+  | 'narration.presets'
   | 'settings.save'
   | 'import'
   | 'start'

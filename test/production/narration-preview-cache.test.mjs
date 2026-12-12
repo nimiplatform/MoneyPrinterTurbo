@@ -67,6 +67,10 @@ function createHarness(options = {}) {
 
   const services = {
     aiConfig: {
+      async listOptions(request) {
+        assert.deepEqual(request, { kind: 'preset-voices', slotId: 'narration' });
+        return { kind: 'preset-voices', options: [{ voiceId: 'v1', name: 'First', detail: 'private' }] };
+      },
       async get(options) {
         const slotId = options?.slotId ?? 'main';
         aiConfigCalls.push(options?.slotId ?? null);
@@ -472,6 +476,33 @@ test('resume allows auto-narration tasks that already saved audio to continue fr
       1,
       'resuming with saved t.audio must reuse saved audio without re-synthesizing',
     );
+  } finally {
+    await harness.controller.close();
+  }
+});
+
+test('a supplied script can be saved without looking up unrelated AI models', async () => {
+  const harness = createHarness();
+  try {
+    const { taskIds } = await harness.controller.start({
+      ...structuredClone(defaultParams),
+      script: '手写脚本。',
+      stopAt: 'script',
+    });
+    const done = await waitForTaskTerminal(harness.controller, taskIds[0]);
+    assert.equal(done.state, 'complete', done.error);
+    assert.equal(done.script, '手写脚本。');
+    assert.deepEqual(harness.aiConfigCalls, []);
+    assert.deepEqual(harness.submittedJobs, []);
+  } finally {
+    await harness.controller.close();
+  }
+});
+
+test('narration presets expose only the production voice name and id', async () => {
+  const harness = createHarness();
+  try {
+    assert.deepEqual(await harness.controller.narrationPresets(), [{ id: 'v1', name: 'First' }]);
   } finally {
     await harness.controller.close();
   }

@@ -84,6 +84,9 @@ test('pc-app-tunnel studio HTTP server handles first-use batch without overwriti
 
   const stubController = {
     media: { paths: { scratchRoot: path.join(testRoot, 'scratch') } },
+    async narrationPresets() {
+      return [{ id: 'pc-voice', name: '演示音色' }];
+    },
     async publicSettings() {
       return {
         params: structuredClone(savedDefaults),
@@ -165,6 +168,7 @@ test('pc-app-tunnel studio HTTP server handles first-use batch without overwriti
       fetchImpl: tunnelFetch,
     });
     const initialSettings = await remote.command('settings');
+    assert.deepEqual(await remote.command('narration.presets'), [{ id: 'pc-voice', name: '演示音色' }]);
     assert.equal(initialSettings.params.topic, 'PC 默认主题');
 
     const uploaded = await remote.importMedia(

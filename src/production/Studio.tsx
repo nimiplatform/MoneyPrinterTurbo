@@ -11,7 +11,6 @@ import {
 import {
   Film,
   Plus,
-  SlidersHorizontal,
   Settings,
   History,
   Play,
@@ -28,8 +27,8 @@ import {
   Captions,
   FolderOpen,
 } from 'lucide-react';
-import { getNimiShell } from '@nimiplatform/app-shell';
-import type { NimiAIConfigSnapshot } from '@nimiplatform/sdk/ai';
+import { version } from '../../package.json';
+import { exportPreset, importPreset } from './preset.js';
 import { useStudioPlatform } from './platform.js';
 import { saveCreationDefaults, submitProductionBatch } from './actions.js';
 import type { StudioSnapshot, TaskSummary, BusinessReadiness } from './task-summary.js';
@@ -59,50 +58,6 @@ const stateLabels = {
   paused: '已暂停',
   stopped: '已停止',
 };
-const AI_SLOT_CARDS = [
-  { slotId: 'main', contract: 'text.generate', title: '脚本与文案', description: '生成或改写口播脚本、画面搜索关键词和发布文案。' },
-  { slotId: 'embed', contract: 'text.embed', title: '素材语义匹配', description: '按脚本内容对图片和视频素材进行语义相似度排序。' },
-  { slotId: 'narration', contract: 'audio.synthesize', title: '自动配音', description: '合成旁白配音和试听片段。' },
-  { slotId: 'subtitle', contract: 'audio.transcribe', title: '字幕转写与对齐', description: '识别配音并生成逐词时间轴字幕。' },
-  { slotId: 'voice', contract: 'voice.create', title: '参考声音创建', description: '从上传的参考音频创建可复用的声音资产。' },
-  { slotId: 'image', contract: 'image.generate', title: 'AI 画面图片', description: '根据脚本关键词生成静态分镜图片。' },
-  { slotId: 'video', contract: 'video.generate', title: 'AI 视频片段', description: '根据提示词或参考帧生成动态视频片段。' },
-  { slotId: 'music', contract: 'music.generate', title: '背景配乐', description: '生成纯音乐或基于成片画面的背景配乐。' },
-] as const;
-
-function openSlotModelDrawer(slotId: (typeof AI_SLOT_CARDS)[number]['slotId']) {
-  const shell = getNimiShell();
-  if (!shell) return;
-  if (slotId === 'embed') shell.openModelDrawer('embed');
-  else if (slotId === 'narration') shell.openModelDrawer('narration');
-  else if (slotId === 'subtitle') shell.openModelDrawer('subtitle');
-  else if (slotId === 'voice') shell.openModelDrawer('voice');
-  else if (slotId === 'image') shell.openModelDrawer('image');
-  else if (slotId === 'video') shell.openModelDrawer('video');
-  else if (slotId === 'music') shell.openModelDrawer('music');
-  else shell.openModelDrawer('main');
-}
-
-function SlotModelPill({ slotId }: { slotId: (typeof AI_SLOT_CARDS)[number]['slotId'] }) {
-  switch (slotId) {
-    case 'embed':
-      return <nimi-model-pill slot-id="embed" />;
-    case 'narration':
-      return <nimi-model-pill slot-id="narration" />;
-    case 'subtitle':
-      return <nimi-model-pill slot-id="subtitle" />;
-    case 'voice':
-      return <nimi-model-pill slot-id="voice" />;
-    case 'image':
-      return <nimi-model-pill slot-id="image" />;
-    case 'video':
-      return <nimi-model-pill slot-id="video" />;
-    case 'music':
-      return <nimi-model-pill slot-id="music" />;
-    default:
-      return <nimi-model-pill slot-id="main" />;
-  }
-}
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   const control = isValidElement(children)
     ? cloneElement(children as ReactElement<{ 'aria-label'?: string }>, { 'aria-label': label })
@@ -177,8 +132,8 @@ function UploadInput({
     </label>
   );
 }
-type StudioView = 'create' | 'history' | 'settings' | 'ai';
-export function Studio({ connectionControl }: { connectionControl?: ReactNode } = {}) {
+type StudioView = 'create' | 'history' | 'settings';
+export function Studio() {
   const platform = useStudioPlatform();
   const { command, scope } = platform;
   const { client } = scope;
@@ -213,14 +168,14 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
   const navigate = (next: StudioView) => {
     setError('');
     updateNotice(null);
-    if (view === 'ai' && platform.connected) void refreshConfig().catch(cause => setReadError(String(cause)));
     setView(next);
   };
   const [pending, setPending] = useState(false);
   const [media, setMedia] = useState<{ available: boolean; missing: string[] }>();
-  const [config, setConfig] = useState<NimiAIConfigSnapshot>();
-  const [narrationConfig, setNarrationConfig] = useState<NimiAIConfigSnapshot>();
+  const [modelUnavailable, setModelUnavailable] = useState(false);
+  const [voiceWarning, setVoiceWarning] = useState(false);
   const [termDraft, setTermDraft] = useState('');
+  const [pendingPreset, setPendingPreset] = useState<Partial<ProductionParams>>();
   const [voices, setVoices] = useState<
     { type: 'preset' | 'voice-asset'; id: string; name: string }[]
   >([]);
@@ -287,73 +242,69 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
     });
     return () => { active = false; };
   }, [selected, command, platform.connected]);
-  const refreshConfig = useCallback(async () => {
-    const [result, narrationResult] = await Promise.all([
-      client.aiConfig.get({ slotId: 'main' }).catch(() => client.aiConfig.get()),
-      client.aiConfig.get({ slotId: 'narration' }).catch(() => undefined),
-    ]);
-    scope.signal.throwIfAborted();
-    setConfig(result);
-    setNarrationConfig(narrationResult ?? result);
-  }, [client, scope]);
-  const textSelection = config?.effectiveSelections.find(s => s.capabilityContract === 'text.generate');
-  const modelUnavailable = Boolean(config && textSelection?.state !== 'ready');
-  const speechSelection = (narrationConfig ?? config)?.effectiveSelections.find(
-    (s) => s.capabilityContract === 'audio.synthesize',
-  );
-  const speechSelectionKey = JSON.stringify([
-    (narrationConfig ?? config)?.revision,
-    speechSelection?.state,
-    speechSelection?.resource,
-  ]);
-  const voiceAssetsKey = voiceRevision;
   useEffect(() => {
-    if (!config) return;
-    let active = true;
-    setVoices([]);
-    void Promise.allSettled([
-      client.aiConfig
-        .listOptions({ kind: 'preset-voices', slotId: 'narration' })
-        .catch(() => client.aiConfig.listOptions({ kind: 'preset-voices' })),
-      client.ai.voiceAssets.list({ pageSize: 100 }),
-    ]).then((results) => {
-      if (!active) return;
-      const presets = results[0].status === 'fulfilled' && results[0].value.kind === 'preset-voices'
-        ? results[0].value.options.map((v) => ({ type: 'preset' as const, id: v.voiceId, name: v.name })) : [];
-      const assets = results[1].status === 'fulfilled' ? results[1].value.assets
-        .filter((v) => v.status === 'active')
-        .map((v) => ({ type: 'voice-asset' as const, id: v.voiceAssetId, name: v.voiceAssetId })) : [];
-      setVoices([...presets, ...assets]);
-    });
-    return () => { active = false; };
-  }, [speechSelectionKey, voiceAssetsKey]);
+    if (!platform.connected || view !== 'create') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let version = 0;
+    const load = async () => {
+      const current = ++version;
+      const config = await client.aiConfig.get({ slotId: 'main' }).catch(() => null);
+      if (signal.aborted || current !== version) return;
+      setModelUnavailable(!config?.effectiveSelections.some(
+        item => item.capabilityContract === 'text.generate' && item.state === 'ready',
+      ));
+    };
+    void load();
+    window.addEventListener('focus', load, { signal });
+    document.addEventListener('nimi:slot-change', load, { signal });
+    return () => controller.abort();
+  }, [client, view, platform.connected]);
+  useEffect(() => {
+    if (!platform.connected || view !== 'create' || p.narration !== 'auto') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let version = 0;
+    const load = async () => {
+      const current = ++version;
+      const [presets, assets] = await Promise.allSettled([
+        command<{ id: string; name: string }[]>('narration.presets'),
+        client.ai.voiceAssets.list({ pageSize: 100 }),
+      ]);
+      if (signal.aborted || current !== version) return;
+      setVoiceWarning(presets.status === 'rejected' || assets.status === 'rejected');
+      setVoices([
+        ...(presets.status === 'fulfilled'
+          ? presets.value.map(v => ({ type: 'preset' as const, ...v }))
+          : []),
+        ...(assets.status === 'fulfilled'
+          ? assets.value.assets.filter(v => v.status === 'active').map(v => ({
+              type: 'voice-asset' as const, id: v.voiceAssetId, name: v.voiceAssetId,
+            }))
+          : []),
+      ]);
+    };
+    void load();
+    window.addEventListener('focus', load, { signal });
+    document.addEventListener('nimi:slot-change', load, { signal });
+    return () => controller.abort();
+  }, [client, command, view, platform.connected, p.narration, voiceRevision]);
   useEffect(() => {
     if (!platform.connected) return;
     let active = true;
     let refreshing = false;
     void refresh().catch(cause => { if (active) setReadError(String(cause)); });
-    void refreshConfig().catch(cause => { if (active) setReadError(String(cause)); });
     const timer = setInterval(() => {
       if (active && !refreshing && document.visibilityState === 'visible') {
         refreshing = true;
         void refresh().catch((e) => { if (active) setReadError(String(e)); }).finally(() => { refreshing = false; });
       }
     }, platform.kind === 'desktop' ? 1500 : 5000);
-    const focused = () => {
-      void refreshConfig().catch((e) => { setErrorScope(null); setError(String(e)); });
-    };
-    const onSlotChange = () => {
-      void refreshConfig().catch(() => undefined);
-    };
-    window.addEventListener('focus', focused);
-    document.addEventListener('nimi:slot-change', onSlotChange);
     return () => {
       active = false;
       clearInterval(timer);
-      window.removeEventListener('focus', focused);
-      document.removeEventListener('nimi:slot-change', onSlotChange);
     };
-  }, [act, refresh, refreshConfig, platform.connected]);
+  }, [refresh, platform.connected, platform.kind]);
   useEffect(() => {
     setCueDraft(current ? structuredClone(current.cues) : []);
     setPublishTitle(current?.params.topic || '');
@@ -388,8 +339,23 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
   const fileAction = (fn: (assets: MediaAsset[]) => void) => (files: File[]) =>
     act(async () => {
       fn(await importFiles(files));
-      setNotice('素材已保存到 App 项目资产。');
+      setNotice('素材已导入项目。');
     });
+  const savePreset = async () => {
+    const blob = new Blob([exportPreset(p, version)], { type: 'application/json' });
+    const name = 'moneyprinterturbo-settings.json';
+    if (platform.kind === 'android') {
+      const { shareAndroidMedia } = await import('../shell/android-media.js');
+      await shareAndroidMedia(blob, name, scope.signal);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.download = name;
+    anchor.href = url;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const start = () =>
     act(async () => {
       const result = await submitProductionBatch(command, p);
@@ -434,6 +400,8 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
   );
   const final = current?.artifacts.find((a) => a.name === 'final.mp4');
   const audio = current?.audio || p.preview;
+  const requiresMedia = p.stopAt !== 'script' && p.stopAt !== 'terms';
+  const cannotStart = !platform.connected || pending || !settingsLoaded.current || (requiresMedia && !media?.available);
   const startLabel = pending ? '正在处理…' : p.stopAt === 'video' ? '制作视频' : `生成${stageLabels[p.stopAt]}阶段结果`;
   const visibleError = (error && (errorScope === null || errorScope === view) ? error : '') || (platform.connected ? readError : '');
   const visibleNotice = notice?.scope === view ? notice.message : '';
@@ -443,7 +411,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
         <div className="brand">
           <Film size={25} />
           <div>
-            MoneyPrinter<span>Turbo for Nimi</span>
+            MoneyPrinter<span>Turbo</span>
           </div>
         </div>
         <nav aria-label="主导航">
@@ -451,7 +419,6 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
             [
               ['create', '创作', Plus],
               ['history', '制作记录', History],
-              ['ai', 'AI 配置', SlidersHorizontal],
               ['settings', '业务设置', Settings],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -468,12 +435,10 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
           ))}
         </nav>
         <div className="rail-bottom">
-          <span className="connection-dot" />
-          {platform.connected ? platform.kind === 'desktop' ? 'Nimi Host 已连接' : '电脑工作区' : '正在恢复连接'}
           <p>
-            {platform.kind === 'desktop' ? '项目与生成素材保存在' : '制作在电脑上执行，素材保存在'}
-            <br />
-            {platform.kind === 'desktop' ? '当前 App 的 Nimi 存储中。' : '同一 PC 工作区。'}
+            {platform.kind === 'desktop'
+              ? '项目和成片保存在这台电脑上。'
+              : '成片使用电脑端的模型制作。本页的文字模型用于改写脚本和发布文案。'}
           </p>
         </div>
       </aside>
@@ -484,15 +449,9 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
               ? '新视频'
               : view === 'history'
                 ? '制作记录'
-                : view === 'ai'
-                  ? 'AI 配置'
-                  : '业务设置'}
+                : '业务设置'}
           </h1>
           <div>
-            <div className="mpt-shell-controls">
-              <nimi-model-pill slot-id="main" />
-              {connectionControl ?? <nimi-status-pill variant="pill" align="end" />}
-            </div>
             <span className="queue-label">
               {view === 'create' && <>{`${p.aspect} · ${p.batch} 条 · 到${stageLabels[p.stopAt]}`}<br /></>}
               {activeCount ? `${activeCount} 条任务进行中` : ''}
@@ -511,7 +470,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
               <FolderOpen size={16} />
               保存创作参数
             </button>
-            <button className="primary" disabled={!platform.connected || pending || !settingsLoaded.current || !media?.available} onClick={start}>
+            <button className="primary" disabled={cannotStart} onClick={start}>
               <Film size={18} />{startLabel}
             </button></>}
           </div>
@@ -531,46 +490,12 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
             </button>
           </div>
         )}
-        {media && !media.available && (
-          <div className="feedback error">
-            媒体环境尚缺少：{media.missing.join('、')}。开发者请运行{' '}
-            <code>pnpm run media:prepare</code>，完成后刷新状态。
+        {view === 'create' && requiresMedia && media && !media.available && (
+          <div className="feedback error" role="alert">
+            电脑端缺少 {media.missing.join('、')}，暂时不能处理音视频。可以先保存脚本或生成关键词。
           </div>
         )}
-        {view === 'ai' ? (
-          <section className="settings-page">
-            <p className="intro">
-              {platform.kind === 'desktop'
-                ? '为脚本、配音、字幕和素材选择模型。逐词字幕需要支持时间对齐的转写模型。'
-                : '这里的模型用于本页改写脚本和生成发布文案。制作成片时，电脑工作区使用自己的脚本、配音与素材模型。'}
-            </p>
-            {platform.connected ? (
-              <div className="mpt-slot-grid">
-                {AI_SLOT_CARDS.map((slot) => (
-                  <article key={slot.slotId} className="mpt-slot-card">
-                    <div className="mpt-slot-card-header">
-                      <strong>{slot.title}</strong>
-                      <span className="mpt-slot-contract">{slot.contract}</span>
-                    </div>
-                    <p>{slot.description}</p>
-                    <div className="mpt-slot-card-actions">
-                      <SlotModelPill slotId={slot.slotId} />
-                      <button
-                        type="button"
-                        className="quiet"
-                        onClick={() => openSlotModelDrawer(slot.slotId)}
-                      >
-                        配置模型
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <p role="status">恢复连接后可更改模型。创作草稿保留在本页。</p>
-            )}
-          </section>
-        ) : view === 'settings' ? (
+        {view === 'settings' ? (
           <section className="settings-page">
             {platform.kind !== 'desktop' ? <>
               <h2>PC 业务账户</h2>
@@ -581,8 +506,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
               </div>)}</dl>
             </> : <>
             <p className="intro">
-              库存素材与 Upload-Post 的业务账号由本 App 管理。仅在使用对应服务时需要填写，AI
-              凭据请在 Nimi 管理。
+              使用在线素材库或发布到社交平台时，再填写对应账号。使用自己的文件无需配置。
             </p>
             <div className="business-grid">
               {(
@@ -654,9 +578,8 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
             <section className="support-copy">
               <h2>支持与恢复</h2>
               <p>
-                失败时保留任务 ID、阶段、Job ID 和错误信息，联系本 fork
-                的维护者。停止任务后可检查已有结果；重开 App 会暂停未完成队列。无 ID
-                的不确定提交需先确认原请求。
+                重新打开应用时，未完成的任务会暂停。请先检查已保存的片段和原任务状态，再决定是否继续。
+                反馈问题时请附上失败阶段和错误信息，隐去账号和私人素材。
               </p>
               <a
                 href="https://github.com/nimiplatform/MoneyPrinterTurbo/issues"
@@ -721,7 +644,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                     </Field>
                     <Field
                       label="手工脚本"
-                      hint="留空时由 Nimi 根据主题生成；填写后直接使用，也可改写。"
+                      hint="留空时根据主题生成。填写后直接使用，也可改写。"
                     >
                       <textarea
                         className="script-editor"
@@ -747,9 +670,9 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                         <RefreshCw size={15} />
                         改写脚本
                       </button>
-                      {modelUnavailable && <button className="model-help" onClick={() => navigate('ai')}>
-                        {textSelection?.state === 'missing' || !textSelection ? '选择改写模型' : '改写模型未就绪 · 查看配置'}
-                      </button>}
+                      {modelUnavailable && p.script && (
+                        <span className="muted">如需改写，请点侧边的 Nimi 按钮检查文字模型。</span>
+                      )}
                       <span className="muted">{p.script.length} 字</span>
                     </div>
                     <details>
@@ -800,8 +723,8 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                       ['pexels', 'Pexels 库存视频'],
                       ['pixabay', 'Pixabay 库存视频'],
                       ['coverr', 'Coverr 库存视频'],
-                      ['ai-image', 'Nimi AI 图片'],
-                      ['ai-video', 'Nimi AI 视频'],
+                      ['ai-image', '生成图片'],
+                      ['ai-video', '生成视频'],
                     ])}
                     <Field
                       label="关键词与顺序"
@@ -883,7 +806,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                             checked={p.generateAudio}
                             onChange={(e) => patch('generateAudio', e.target.checked)}
                           />
-                          请求素材原声（资源需支持）
+                          同时生成片段原声（需模型支持）
                         </label>
                       </div>
                     )}
@@ -921,7 +844,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                           checked={p.matchMaterials}
                           onChange={(e) => patch('matchMaterials', e.target.checked)}
                         />
-                        按素材描述、文件名与脚本的相似度排序（Nimi）
+                        按素材描述、文件名与脚本的相似度排序
                       </label>
                     </details>
                     {p.materialSource === 'pexels' && (
@@ -940,7 +863,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                       配音
                     </h2>
                     {choose('narration', '配音方式', [
-                      ['auto', 'Nimi 自动配音'],
+                      ['auto', '自动配音'],
                       ['upload', '上传配音'],
                       ['none', '无配音'],
                     ])}
@@ -964,6 +887,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                     )}
                     {p.narration === 'auto' && (
                       <>
+                        {voiceWarning && <p className="muted" role="status">部分声音暂时无法读取，请检查电脑上的配音模型和连接。</p>}
                         <Field label="声音">
                           <select
                             value={p.voice ? `${p.voice.type}:${p.voice.id}` : ''}
@@ -972,9 +896,9 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                               patch('voice', v ? { type: v.type, id: v.id } : null);
                             }}
                           >
-                            <option value="">使用资源默认声音 / 创建参考声音</option>
+                            <option value="">使用默认声音或下方的参考录音</option>
                             {p.voice && !voices.some((v) => v.type === p.voice!.type && v.id === p.voice!.id) && (
-                              <option value={`${p.voice.type}:${p.voice.id}`}>既有声音（当前资源未确认）：{p.voice.id}</option>
+                              <option value={`${p.voice.type}:${p.voice.id}`}>原声音（当前不可用）：{p.voice.id}</option>
                             )}
                             {voices.map((v) => (
                               <option key={`${v.type}:${v.id}`} value={`${v.type}:${v.id}`}>
@@ -1015,7 +939,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                                   previewKey: result.key,
                                 }));
                                 setNotice(
-                                  '完整配音预览已保存。参数与 AI 配置一致时，制作会复用它。',
+                                  '已保存完整试听。脚本、配音设置和模型不变时，制作会复用这段音频。',
                                 );
                               })
                             }
@@ -1098,7 +1022,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                       生成字幕
                     </label>
                     <p className="muted">
-                      字幕读取真实音频的逐词时间轴。无配音时不自动编造字幕，可在阶段结果中手工校对。
+                      生成字幕需要配音和支持逐词时间轴的转写模型。生成后可在右侧校对。
                     </p>
                     {p.subtitle && (
                       <>
@@ -1171,7 +1095,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                       ['none', '不使用'],
                       ['upload', '上传 / 本地音乐'],
                       ['random', '从已导入音乐随机选择'],
-                      ['ai', 'Nimi 生成纯音乐'],
+                      ['ai', '生成纯音乐'],
                       ['video', '根据真实成片画面配乐'],
                     ])}
                     {p.music !== 'none' && number('musicVolume', '音乐音量', 0, 2, 0.05)}
@@ -1213,11 +1137,41 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                     )}
                     {p.music === 'video' && (
                       <p className="muted">
-                        将实际组装的视频作为配乐条件；Nimi资源需明确支持视频输入，普通prompt音乐不能替代。
+                        将剪好的视频发送给配乐模型。请在电脑上选择支持视频输入的模型。
                       </p>
                     )}
                   </section>
                   <section className="form-section output-controls">
+                    <details>
+                      <summary>导入或导出创作参数</summary>
+                      <p className="muted">
+                        文件包含主题、脚本、关键词、画面节奏、音量、字幕样式和批量设置。不会传输素材、声音、账号或密钥。
+                      </p>
+                      <div className="inline-actions">
+                        <button type="button" disabled={pending || !platform.connected}
+                          onClick={() => void act(savePreset)}>
+                          {platform.kind === 'android' ? '分享参数文件' : '导出参数'}
+                        </button>
+                        <UploadInput label="选择参数文件" accept=".json,application/json" onFiles={async ([file]) => {
+                          if (!file) return;
+                          setPendingPreset(undefined);
+                          await act(async () => setPendingPreset(await importPreset(file)));
+                        }} />
+                      </div>
+                      {pendingPreset && (
+                        <div>
+                          <p>将替换当前编辑区的 {Object.keys(pendingPreset).length} 项参数。已保存的任务不受影响。</p>
+                          <div className="inline-actions">
+                            <button type="button" onClick={() => {
+                              setP(current => ({ ...current, ...pendingPreset, preview: null, previewKey: '' }));
+                              setPendingPreset(undefined);
+                              setNotice('参数已填入编辑区。保存创作参数后，下次打开时才会使用。');
+                            }}>应用参数</button>
+                            <button type="button" onClick={() => setPendingPreset(undefined)}>取消</button>
+                          </div>
+                        </div>
+                      )}
+                    </details>
                     <h2>输出</h2>
                     <div className="fields-grid">
                       {number('batch', '批量变体', 1, 8)}
@@ -1228,11 +1182,13 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                       )}
                     </div>
                     <p className="muted">
-                      输出 1080p · H.264 / AAC MP4。批量按队列制作，每条保留独立参数和阶段结果。
+                      {p.stopAt === 'video'
+                        ? '输出 1080p MP4。每条视频分别保存参数和制作文件。'
+                        : `只制作到${stageLabels[p.stopAt]}，可以在制作记录中查看结果。`}
                     </p>
                     <button
                       className="primary start-button"
-                      disabled={!platform.connected || pending || !settingsLoaded.current || !media?.available}
+                      disabled={cannotStart}
                       onClick={start}
                     >
                       <Film size={18} />
@@ -1339,7 +1295,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                               })
                             }
                           >
-                            显式继续
+                            继续制作
                           </button>
                         )}
                         <button
@@ -1507,7 +1463,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                   {current.jobs.length > 0 && (
                     <details>
                       <summary>AI 执行与恢复</summary>
-                      <p className="muted">已知 Job ID 查询原任务。同步文字保存原响应和 trace；无 ID 的不确定提交不会自动重试。</p>
+                      <p className="muted">查询只读取原任务的状态，不会重新提交。若无法确认结果，请先核对服务商的用量记录。</p>
                       {current.jobs.map((j, i) => (
                         <p className="job-row" key={i}>
                           <span>
@@ -1526,7 +1482,7 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
                           })
                         }
                       >
-                        查询原 Job
+                        查询原任务
                       </button>
                       {jobDetails && <pre>{jobDetails}</pre>}
                     </details>
@@ -1624,18 +1580,15 @@ export function Studio({ connectionControl }: { connectionControl?: ReactNode } 
               ) : (
                 <div className="empty result-empty">
                   <Film size={35} />
-                  <h3>{selected ? '正在读取任务' : '从一个故事开始'}</h3>
+                  <h3>{selected ? '正在读取任务' : '还没有选中作品'}</h3>
                   <p>
-                    {selected ? platform.connected ? '任务摘要与详细产物分开读取，请稍候。' : '重新连接后可继续读取此任务，原任务不会重交。' : '填写主题或脚本，选择画面与声音。完成后，可在这里预览成片和检查每个阶段的产物。'}
+                    {selected ? platform.connected ? '正在加载预览和制作文件。' : '重新连接后可继续读取此任务，不会重复提交。' : '填写主题或脚本，选择画面与声音。完成后，可在这里预览成片和检查每个阶段的产物。'}
                   </p>
                 </div>
               )}
             </aside>
           </div>
         )}
-        <footer className="studio-footer">
-          MoneyPrinterTurbo · AI 通过 Nimi 执行 · {platform.kind === 'desktop' ? 'Windows x86_64' : '制作由 PC 执行'}
-        </footer>
       </div>
     </div>
   );

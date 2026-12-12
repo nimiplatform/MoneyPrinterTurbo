@@ -101,6 +101,7 @@ void app.whenReady().then(async () => {
       }),
       'mpt.task': ({ payload }) => requireController().readTask(String(payload.id)),
       'mpt.settings': () => requireController().settings(),
+      'mpt.narration.presets': () => requireController().narrationPresets(),
       'mpt.settings.save': ({ payload }) =>
         requireController().saveSettings(payload.scope, payload.value),
       'mpt.import': ({ payload }) =>

@@ -51,7 +51,7 @@ function slotForJobSpec(spec: NimiLocalAppScenarioJobSpec): AiSlotId {
     case 'music-generate':
       return AI_SLOTS.music;
     default:
-      return AI_SLOTS.text;
+      throw new Error('当前制作任务不支持这种生成方式。');
   }
 }
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as JsonValue;
@@ -72,6 +72,10 @@ const sleep = (ms: number, signal: AbortSignal) =>
     };
     signal.addEventListener('abort', abort, { once: true });
   });
+function needsTextModel(p: ProductionParams): boolean {
+  return !p.script.trim() || (p.stopAt !== 'script' && !p.terms.length && p.materialSource !== 'local');
+}
+
 const aiIdentity = (
   snapshot: Awaited<ReturnType<NimiElectronAppBusinessServices['aiConfig']['get']>>,
 ) =>
@@ -334,6 +338,17 @@ export class ProductionController {
     this.assertLive(signal);
     return { ...asset, name: input.name, mediaType: input.mediaType };
   }
+  async narrationPresets() {
+    await this.ready;
+    this.assertLive();
+    const voices = await this.services.aiConfig.listOptions({
+      kind: 'preset-voices',
+      slotId: AI_SLOTS.narration,
+    });
+    this.assertLive();
+    if (voices.kind !== 'preset-voices') throw new Error('未能读取配音模型的预设声音。');
+    return voices.options.map(({ voiceId, name }) => ({ id: voiceId, name }));
+  }
   private readSlotSnapshot(slotId: AiSlotId) {
     return this.services.aiConfig.get({ slotId });
   }
@@ -341,8 +356,6 @@ export class ProductionController {
     await this.ready;
     const p = validateParams(input);
     this.assertLive();
-    const configSnapshot = await this.services.aiConfig.get();
-    const narrationSnapshot = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
     if (['materials', 'video'].includes(p.stopAt)) {
       if (p.materialSource === 'local' && !p.materials.length) throw new Error('请先导入图片或视频素材。');
       if (['pexels', 'pixabay', 'coverr'].includes(p.materialSource)) {
@@ -355,10 +368,13 @@ export class ProductionController {
       if (['ai', 'video'].includes(p.music)) musicProfile(await this.readSlotSnapshot(AI_SLOTS.music), p);
       else if (!p.musicAssets.length) throw new Error('请先导入背景音乐。');
     }
-    const revision = configSnapshot.revision;
-    const configIdentity = aiIdentity(configSnapshot);
-    const narrationConfigRevision = narrationSnapshot.revision;
-    const narrationConfigIdentity = aiIdentity(narrationSnapshot);
+    const needsNarration = p.narration === 'auto' && !seed?.audio &&
+      STAGES.indexOf(p.stopAt) >= STAGES.indexOf('audio');
+    const [text, narration] = await Promise.all([
+      needsTextModel(p) ? this.readSlotSnapshot(AI_SLOTS.text) : undefined,
+      needsNarration ? this.readSlotSnapshot(AI_SLOTS.narration) : undefined,
+    ]);
+    this.assertLive();
     const ids: string[] = [];
     for (let variant = 0; variant < p.batch; variant++) {
       const now = new Date().toISOString();
@@ -367,10 +383,15 @@ export class ProductionController {
         createdAt: now,
         updatedAt: now,
         params: p,
-        configRevision: revision,
-        configIdentity,
-        narrationConfigRevision,
-        narrationConfigIdentity,
+        ...(text && {
+          configSlotId: AI_SLOTS.text,
+          configRevision: text.revision,
+          configIdentity: aiIdentity(text),
+        }),
+        ...(narration && {
+          narrationConfigRevision: narration.revision,
+          narrationConfigIdentity: aiIdentity(narration),
+        }),
         variant,
         state: 'queued',
         stage: 'script',
@@ -435,19 +456,8 @@ export class ProductionController {
     const t = this.task(id);
     if (!['paused', 'failed', 'stopped'].includes(t.state)) throw new Error('该任务当前不可继续。');
     if (t.jobs.some((j) => ['submitting', 'uncertain'].includes(j.state) && !j.id && !j.submissionId))
-      throw new Error('存在无 Job ID 的不确定提交。请先在 Nimi 确认执行情况；不能自动重新计费。');
-    const snapshot = t.configSlotId
-      ? await this.services.aiConfig.get({ slotId: t.configSlotId })
-      : await this.services.aiConfig.get();
-    const revision = snapshot.revision;
-    if (
-      revision !== t.configRevision ||
-      !t.configIdentity ||
-      aiIdentity(snapshot) !== t.configIdentity
-    )
-      throw new Error(
-        'AI 配置已改变。原任务保留原配置语义；请显式创建新任务，已知 Job 可单独查询。',
-      );
+      throw new Error('上次提交的结果还不确定。请先核对服务商的用量记录，避免重复计费。');
+    await this.config(t);
     if (
       !t.audio &&
       STAGES.indexOf(t.params.stopAt) >= STAGES.indexOf('audio') &&
@@ -462,7 +472,7 @@ export class ProductionController {
         aiIdentity(narrationSnapshot) !== t.narrationConfigIdentity
       )
         throw new Error(
-          'AI 配置已改变。原任务保留原配置语义；请显式创建新任务，已知 Job 可单独查询。',
+          'AI 配置已改变。请先查询原任务，确认费用和结果后再创建新任务。',
         );
     }
     t.state = 'queued';
@@ -554,19 +564,17 @@ export class ProductionController {
       this.active = false;
     }
   }
-  private async config(t: Task, signal: AbortSignal) {
+  private async config(t: Task, signal?: AbortSignal) {
     this.assertLive(signal);
-    const snap = t.configSlotId
-      ? await this.services.aiConfig.get({ slotId: t.configSlotId })
-      : await this.services.aiConfig.get();
+    if (!t.configSlotId && !needsTextModel(t.params)) return;
+    const snap = await this.services.aiConfig.get({ slotId: t.configSlotId ?? AI_SLOTS.text });
     this.assertLive(signal);
     if (
       snap.revision !== t.configRevision ||
       !t.configIdentity ||
       aiIdentity(snap) !== t.configIdentity
     )
-      throw new Error('AI 配置已改变，任务暂停。原结果和 Job ID 已保留。');
-    return snap;
+      throw new Error('AI 配置已改变，任务已暂停。可以在制作记录中查看已完成的部分。');
   }
   private async text(prompt: string, signal: AbortSignal, task?: Task, stage = 'text'): Promise<string> {
     if (task) await this.config(task, signal);
@@ -669,7 +677,7 @@ export class ProductionController {
       await this.save(t);
     } else {
       if (record && record.state !== 'rejected')
-        throw new Error('无 ID 的不确定提交已暂停，请确认原请求。');
+        throw new Error('无法确认上次请求是否已执行，请先核对用量记录。');
       if (record) {
         record.state = 'submitting';
         delete record.reasonCode;
@@ -858,7 +866,7 @@ export class ProductionController {
         !t.narrationConfigIdentity ||
         aiIdentity(synthConfig) !== t.narrationConfigIdentity)
     ) {
-      throw new Error('AI 配置已改变，任务暂停。原结果和 Job ID 已保留。');
+      throw new Error('AI 配置已改变，任务已暂停。可以在制作记录中查看已完成的部分。');
     }
     const synthProfile = selectionProfile(synthConfig, 'audio.synthesize');
     const speechProfile = synthProfile?.detail?.oneofKind === 'speech' ? synthProfile.detail.speech : undefined;
@@ -1115,11 +1123,11 @@ export class ProductionController {
           },
           signal,
         );
-        if (!job.transcription) throw new Error('转写结果缺少 typed transcription。');
+        if (!job.transcription) throw new Error('没有收到字幕转写结果。');
         raw.push({ offset: chunk.offset, transcription: job.transcription });
         await this.document(t, 'transcription-original.json', raw, signal);
         if (job.transcription.status === 'transcribed' && !job.transcription.words.length)
-          throw new Error('所选转写资源没有逐词时间轴。请在 AI 配置中选择支持对齐的资源。');
+          throw new Error('请用电脑端侧边的 Nimi 按钮选择支持逐词时间轴的转写模型。');
         for (const w of job.transcription.words)
           words.push({
             ...w,

@@ -143,7 +143,7 @@ export type Task = {
   createdAt: string;
   updatedAt: string;
   params: ProductionParams;
-  configRevision: string;
+  configRevision?: string;
   configIdentity?: string;
   configSlotId?: string;
   narrationConfigRevision?: string;
@@ -180,7 +180,7 @@ export function narrationKey(p: ProductionParams, script: string, configRevision
     configRevision,
   ]);
 }
-export function validateParams(input: unknown): ProductionParams {
+export function validateDraft(input: unknown): ProductionParams {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new Error('请填写创作参数。');
   if (Object.keys(input).some((key) => !Object.hasOwn(defaultParams, key)))
@@ -202,7 +202,8 @@ export function validateParams(input: unknown): ProductionParams {
     videoMode: ['t2v', 'i2v-first-frame', 'i2v-first-last', 'i2v-reference'],
     transition: ['', 'Shuffle', 'FadeIn', 'FadeOut', 'SlideIn', 'SlideOut', 'ZoomIn', 'ZoomOut'],
   })) {
-    if (!(choices as readonly string[]).includes(String(p[key as keyof ProductionParams])))
+    const value = p[key as keyof ProductionParams];
+    if (typeof value !== 'string' || !(choices as readonly string[]).includes(value))
       throw new Error(`无效创作选项：${key}`);
   }
   for (const [key, min, max] of [
@@ -241,7 +242,6 @@ export function validateParams(input: unknown): ProductionParams {
     if (typeof p[key] !== 'string' || p[key].length > 16000)
       throw new Error(`无效文字参数：${key}`);
   }
-  if (!p.topic.trim() && !p.script.trim()) throw new Error('请填写主题或手工脚本。');
   if (
     !Array.isArray(p.terms) ||
     p.terms.length > 50 ||
@@ -260,8 +260,6 @@ export function validateParams(input: unknown): ProductionParams {
   if (p.materials.some((a) => !/^(image|video)\//.test(a.mediaType))) throw new Error('画面素材需要图片或视频。');
   if ([p.audio, p.voiceReference, p.performanceReference, p.preview, ...p.musicAssets].some((a) => a && !a.mediaType.startsWith('audio/')))
     throw new Error('配音、参考音频和背景音乐需要音频素材。');
-  if (STAGES.indexOf(p.stopAt) >= STAGES.indexOf('audio') && p.narration === 'upload' && !p.audio)
-    throw new Error('请上传配音音频。');
   if (
     p.voice &&
     (!['preset', 'voice-asset'].includes(p.voice.type) ||
@@ -271,6 +269,14 @@ export function validateParams(input: unknown): ProductionParams {
     throw new Error('无效声音引用。');
   return p;
 }
+export function validateParams(input: unknown): ProductionParams {
+  const p = validateDraft(input);
+  if (!p.topic.trim() && !p.script.trim()) throw new Error('请填写主题或手工脚本。');
+  if (STAGES.indexOf(p.stopAt) >= STAGES.indexOf('audio') && p.narration === 'upload' && !p.audio)
+    throw new Error('请上传配音音频。');
+  return p;
+}
+
 export function validateAsset(a: MediaAsset) {
   if (
     !a ||

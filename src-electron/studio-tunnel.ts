@@ -163,7 +163,9 @@ export async function createStudioTunnelServer(
       }
 
       if (pathname === '/api/studio/settings' && method === 'GET') {
-        sendJson(res, 200, await controller.publicSettings());
+        sendJson(res, 200, parsed.searchParams.get('view') === 'narration'
+          ? await controller.narrationPresets()
+          : await controller.publicSettings());
         return;
       }
 

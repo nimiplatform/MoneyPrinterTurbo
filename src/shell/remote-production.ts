@@ -148,6 +148,9 @@ export function remoteProductionPlatform(
         const qs = query.toString();
         return tunnelJson<T>(`/api/studio/snapshot${qs ? `?${qs}` : ''}`);
       }
+      if (name === 'narration.presets') {
+        return tunnelJson<T>('/api/studio/settings?view=narration');
+      }
       if (name === 'settings') {
         return tunnelJson<T>('/api/studio/settings');
       }
