@@ -3,6 +3,7 @@ import {
   isValidElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -27,21 +28,59 @@ import {
   Captions,
   FolderOpen,
 } from 'lucide-react';
+import { getNimiShell, type NimiShellEvents } from '@nimiplatform/app-shell';
+import { needsVoiceCreation, productionSlots, slotCapabilities, slotNames } from './slot-config.js';
 import { version } from '../../package.json';
 import { exportPreset, importPreset } from './preset.js';
 import { useStudioPlatform } from './platform.js';
-import { saveCreationDefaults, submitProductionBatch } from './actions.js';
+import { creationDraft, readStudioSettings, rewriteScript, saveCreationDefaults, submitProductionBatch, type ActiveDraft } from './actions.js';
 import type { StudioSnapshot, TaskSummary, BusinessReadiness } from './task-summary.js';
 import {
-  defaultParams,
   defaultBusiness,
   STAGES,
+  type AiSlotId,
   type BusinessSettings,
   type Cue,
   type MediaAsset,
   type ProductionParams,
   type Task,
 } from './types.js';
+function useSlotStatus(slotId: AiSlotId, enabled = true) {
+  const { scope, connected } = useStudioPlatform();
+  const [missing, setMissing] = useState(false);
+  const [requiresVoice, setRequiresVoice] = useState(false);
+  useEffect(() => {
+    if (!connected || !enabled) return;
+    const shell = getNimiShell();
+    let version = 0;
+    const load = async () => {
+      const current = ++version;
+      const snapshot = await scope.client.aiConfig.get({ slotId }).catch(() => null);
+      if (scope.signal.aborted || current !== version) return;
+      const ready = snapshot?.effectiveSelections.some(item =>
+        item.capabilityContract === slotCapabilities[slotId] && item.state === 'ready');
+      setMissing(!ready);
+      setRequiresVoice(!!snapshot && !!ready && slotId === 'narration' && needsVoiceCreation(snapshot));
+    };
+    const changed = (event: NimiShellEvents['nimi:slot-change']) => {
+      if (event.detail.slotId === slotId) void load();
+    };
+    void load();
+    shell?.addEventListener('nimi:slot-change', changed);
+    return () => { version++; shell?.removeEventListener('nimi:slot-change', changed); };
+  }, [scope, connected, slotId, enabled]);
+  return { missing: connected && missing, requiresVoice: connected && requiresVoice };
+}
+
+function ModelAction({ slotId, reference }: { slotId: AiSlotId; reference?: boolean }) {
+  const { missing, requiresVoice } = useSlotStatus(slotId);
+  if (reference && requiresVoice) return <ModelAction slotId="voice" />;
+  if (!missing) return null;
+  return <button onClick={() => getNimiShell()?.openCenter({ section: 'models', slotId })}>
+    选择{slotNames[slotId]}模型
+  </button>;
+}
+
 const stageLabels = {
   script: '脚本',
   terms: '关键词',
@@ -140,8 +179,16 @@ export function Studio() {
   const [view, setView] = useState<StudioView>('create');
   const viewRef = useRef(view);
   viewRef.current = view;
-  const [p, setP] = useState<ProductionParams>(structuredClone(defaultParams));
-  const [business, setBusiness] = useState<BusinessSettings>({ ...defaultBusiness });
+  const [savedParams, setSavedParams] = useState<ProductionParams>();
+  const [edits, setP] = useState<Partial<ProductionParams>>({});
+  const p = creationDraft(savedParams, edits);
+  const [businessEdits, setBusiness] = useState<Partial<BusinessSettings>>({});
+  const business = { ...defaultBusiness, ...businessEdits };
+  const activeDraft = useRef<ActiveDraft | null>(null);
+  useLayoutEffect(() => {
+    activeDraft.current = platform.connected ? { scope, script: p.script } : null;
+    return () => { activeDraft.current = null; };
+  }, [platform.connected, scope, p.script]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [current, setCurrent] = useState<Task>();
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -172,9 +219,9 @@ export function Studio() {
   };
   const [pending, setPending] = useState(false);
   const [media, setMedia] = useState<{ available: boolean; missing: string[] }>();
-  const [modelUnavailable, setModelUnavailable] = useState(false);
+  const { missing: modelUnavailable } = useSlotStatus('main', view === 'create');
   const [voiceWarning, setVoiceWarning] = useState(false);
-  const [termDraft, setTermDraft] = useState('');
+  const [termDraft, setTermDraft] = useState<string>();
   const [pendingPreset, setPendingPreset] = useState<Partial<ProductionParams>>();
   const [voices, setVoices] = useState<
     { type: 'preset' | 'voice-asset'; id: string; name: string }[]
@@ -185,7 +232,6 @@ export function Studio() {
   const [privacy, setPrivacy] = useState('private');
   const [madeForKids, setMadeForKids] = useState(false);
   const [jobDetails, setJobDetails] = useState('');
-  useEffect(() => setTermDraft(p.terms.join(', ')), [p.terms]);
   const patch = <K extends keyof ProductionParams>(key: K, value: ProductionParams[K]) =>
     setP((previous) => ({ ...previous, [key]: value }));
   const act = useCallback(async (fn: () => Promise<void>) => {
@@ -205,13 +251,15 @@ export function Studio() {
   }, [platform.connected]);
   const refresh = useCallback(async () => {
     if (!settingsLoaded.current) {
-      const settings = await command<{ params: ProductionParams; business?: BusinessSettings; businessStatus?: BusinessReadiness }>('settings');
-      setP({ ...structuredClone(defaultParams), ...settings.params });
-      if (settings.business) setBusiness(settings.business);
+      const settings = await readStudioSettings(command, scope, () => activeDraft.current);
+      if (!settings || settingsLoaded.current) return;
+      setSavedParams(settings.params);
+      if (settings.business) setBusiness(fields => ({ ...settings.business, ...fields }));
       setBusinessStatus(settings.businessStatus);
       settingsLoaded.current = true;
     }
     const result = await command<StudioSnapshot>('snapshot');
+    if (scope.signal.aborted || activeDraft.current?.scope !== scope) return;
     setTasks(previous => [...result.tasks, ...previous.filter(task => !result.tasks.some(next => next.id === task.id))]);
     if (!loadedMore.current) setNextCursor(result.nextCursor);
     setTaskCount(result.taskCount);
@@ -221,10 +269,11 @@ export function Studio() {
     const id = selectedRef.current;
     if (id) {
       const task = await command<Task>('task', { id });
+      if (scope.signal.aborted || activeDraft.current?.scope !== scope) return;
       if (selectedRef.current === id) setCurrent(task);
     }
     setReadError('');
-  }, [command]);
+  }, [command, scope]);
   const loadMore = async () => {
     if (!nextCursor) return;
     const page = await command<StudioSnapshot>('snapshot', { cursor: nextCursor, limit: 50 });
@@ -242,24 +291,6 @@ export function Studio() {
     });
     return () => { active = false; };
   }, [selected, command, platform.connected]);
-  useEffect(() => {
-    if (!platform.connected || view !== 'create') return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let version = 0;
-    const load = async () => {
-      const current = ++version;
-      const config = await client.aiConfig.get({ slotId: 'main' }).catch(() => null);
-      if (signal.aborted || current !== version) return;
-      setModelUnavailable(!config?.effectiveSelections.some(
-        item => item.capabilityContract === 'text.generate' && item.state === 'ready',
-      ));
-    };
-    void load();
-    window.addEventListener('focus', load, { signal });
-    document.addEventListener('nimi:slot-change', load, { signal });
-    return () => controller.abort();
-  }, [client, view, platform.connected]);
   useEffect(() => {
     if (!platform.connected || view !== 'create' || p.narration !== 'auto') return;
     const controller = new AbortController();
@@ -285,15 +316,18 @@ export function Studio() {
       ]);
     };
     void load();
-    window.addEventListener('focus', load, { signal });
-    document.addEventListener('nimi:slot-change', load, { signal });
-    return () => controller.abort();
+    const shell = getNimiShell();
+    const changed = (event: NimiShellEvents['nimi:slot-change']) => {
+      if (event.detail.slotId === 'narration') void load();
+    };
+    shell?.addEventListener('nimi:slot-change', changed);
+    return () => { controller.abort(); shell?.removeEventListener('nimi:slot-change', changed); };
   }, [client, command, view, platform.connected, p.narration, voiceRevision]);
   useEffect(() => {
     if (!platform.connected) return;
     let active = true;
-    let refreshing = false;
-    void refresh().catch(cause => { if (active) setReadError(String(cause)); });
+    let refreshing = true;
+    void refresh().catch(cause => { if (active) setReadError(String(cause)); }).finally(() => { refreshing = false; });
     const timer = setInterval(() => {
       if (active && !refreshing && document.visibilityState === 'visible') {
         refreshing = true;
@@ -528,7 +562,10 @@ export function Studio() {
                     type={key.endsWith('Key') ? 'password' : 'text'}
                     autoComplete="off"
                     value={business[key]}
-                    onChange={(e) => setBusiness({ ...business, [key]: e.target.value })}
+                    onChange={event => {
+                      const value = event.target.value;
+                      setBusiness(fields => ({ ...fields, [key]: value }));
+                    }}
                   />
                 </Field>
               ))}
@@ -549,14 +586,12 @@ export function Studio() {
                   <input
                     type="checkbox"
                     checked={business.uploadPlatforms.includes(platform)}
-                    onChange={(e) =>
-                      setBusiness({
-                        ...business,
-                        uploadPlatforms: e.target.checked
-                          ? [...business.uploadPlatforms, platform]
-                          : business.uploadPlatforms.filter((x) => x !== platform),
-                      })
-                    }
+                    onChange={event => {
+                      const uploadPlatforms = event.target.checked
+                        ? [...business.uploadPlatforms, platform]
+                        : business.uploadPlatforms.filter(x => x !== platform);
+                      setBusiness(fields => ({ ...fields, uploadPlatforms }));
+                    }}
                   />
                   {platform}
                 </label>
@@ -658,11 +693,9 @@ export function Studio() {
                         disabled={!platform.connected || pending || !p.script || modelUnavailable}
                         onClick={() =>
                           void act(async () => {
-                            const result = await command<{ script: string }>('rewrite', {
-                              params: p,
-                              instruction: '更简洁、自然，适合口播；保留事实与原意。',
-                            });
-                            patch('script', result.script);
+                            const rewritten = await rewriteScript(command, p, scope, () => activeDraft.current);
+                            if (rewritten === undefined) return;
+                            patch('script', rewritten);
                             setNotice('脚本已改写，可继续编辑。');
                           })
                         }
@@ -670,8 +703,8 @@ export function Studio() {
                         <RefreshCw size={15} />
                         改写脚本
                       </button>
-                      {modelUnavailable && p.script && (
-                        <span className="muted">如需改写，请点侧边的 Nimi 按钮检查文字模型。</span>
+                      {modelUnavailable && (p.script || platform.kind === 'desktop') && (
+                        <button onClick={() => getNimiShell()?.openCenter({ section: 'models', slotId: 'main' })}>选择文字模型</button>
                       )}
                       <span className="muted">{p.script.length} 字</span>
                     </div>
@@ -731,17 +764,13 @@ export function Studio() {
                       hint="以逗号分隔，按脚本画面顺序排列。在线或 AI 素材留空时自动生成。"
                     >
                       <input
-                        value={termDraft}
-                        onChange={(e) => setTermDraft(e.target.value)}
-                        onBlur={(e) =>
-                          patch(
-                            'terms',
-                            e.target.value
-                              .split(/[,，]/)
-                              .map((x) => x.trim())
-                              .filter(Boolean),
-                          )
-                        }
+                        value={termDraft ?? p.terms.join(', ')}
+                        onChange={event => {
+                          const text = event.target.value;
+                          setTermDraft(text);
+                          patch('terms', text.split(/[,，]/).map(term => term.trim()).filter(Boolean));
+                        }}
+                        onBlur={() => setTermDraft(undefined)}
                       />
                     </Field>
                     {(p.materialSource === 'local' || p.materialSource === 'ai-video') && (
@@ -887,6 +916,7 @@ export function Studio() {
                     )}
                     {p.narration === 'auto' && (
                       <>
+                        {platform.kind === 'desktop' && <ModelAction slotId="narration" reference={!!p.voiceReference} />}
                         {voiceWarning && <p className="muted" role="status">部分声音暂时无法读取，请检查电脑上的配音模型和连接。</p>}
                         <Field label="声音">
                           <select
@@ -1186,6 +1216,10 @@ export function Studio() {
                         ? '输出 1080p MP4。每条视频分别保存参数和制作文件。'
                         : `只制作到${stageLabels[p.stopAt]}，可以在制作记录中查看结果。`}
                     </p>
+                    {platform.kind === 'desktop' && <div className="inline-actions">
+                      {productionSlots(p).filter(id => id !== 'main' && id !== 'narration').map(slotId =>
+                        <ModelAction key={slotId} slotId={slotId} />)}
+                    </div>}
                     <button
                       className="primary start-button"
                       disabled={cannotStart}

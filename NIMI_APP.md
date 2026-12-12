@@ -4,7 +4,7 @@ Turn an idea, a script, or a collection of images into a 1080p short film. Stop 
 
 ## Make your first short film
 
-1. On a Windows x64 PC, open MoneyPrinterTurbo from Nimi Home. Use the **Nimi** button on the side to choose models for the script, voice or visuals you want to generate. You can save a script you wrote without a model.
+1. On a Windows x64 PC, open MoneyPrinterTurbo from Nimi Home. Open **Nimi Center** from the side to choose models for the script, voice or visuals you want to generate. A missing model’s button opens its setting directly. You can save a script you wrote without a model.
 2. In **Create** (创作), enter a topic or paste a script. Pick portrait, landscape, or square framing. Import your pictures and clips or choose a configured stock library or AI source. Generate narration, upload a recording, or choose a silent film and set its duration.
 3. Select **Make Video** (制作视频). Follow the stages in the preview panel and play the finished MP4. To review the writing or voiceover first, pick an earlier stopping point. Open **Production History** (制作记录) to revisit the task and its files.
 

@@ -12,6 +12,7 @@ import {
   STAGES,
   validateAsset,
   validateParams,
+  type AiSlotId,
   type BusinessSettings,
   type MediaAsset,
   type ProductionParams,
@@ -25,35 +26,9 @@ import type { StudioSnapshot, BusinessReadiness } from '../src/production/task-s
 import { publicCreationParams } from '../src/production/task-summary.js';
 import { MediaRuntime, type Probe, type RenderResult } from './media-runtime.js';
 import { searchStock, publishVideo, pollPublication, validatePublication } from './business-services.js';
-const AI_SLOTS = {
-  text: 'main',
-  embed: 'embed',
-  narration: 'narration',
-  subtitle: 'subtitle',
-  voice: 'voice',
-  image: 'image',
-  video: 'video',
-  music: 'music',
-} as const;
-type AiSlotId = (typeof AI_SLOTS)[keyof typeof AI_SLOTS];
-function slotForJobSpec(spec: NimiLocalAppScenarioJobSpec): AiSlotId {
-  switch (spec.type) {
-    case 'speech-synthesize':
-      return AI_SLOTS.narration;
-    case 'speech-transcribe':
-      return AI_SLOTS.subtitle;
-    case 'voice-create':
-      return AI_SLOTS.voice;
-    case 'image-generate':
-      return AI_SLOTS.image;
-    case 'video-generate':
-      return AI_SLOTS.video;
-    case 'music-generate':
-      return AI_SLOTS.music;
-    default:
-      throw new Error('当前制作任务不支持这种生成方式。');
-  }
-}
+import {
+  captureSlot, narrationIdentity, needsVoiceCreation, productionSlots, selectionForSlot, selectionProfile,
+} from '../src/production/slot-config.js';
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as JsonValue;
 const missing = (e: unknown) =>
   /(?:NOT_FOUND|not-found|does not exist|not found|no such file)/i.test(
@@ -72,28 +47,6 @@ const sleep = (ms: number, signal: AbortSignal) =>
     };
     signal.addEventListener('abort', abort, { once: true });
   });
-function needsTextModel(p: ProductionParams): boolean {
-  return !p.script.trim() || (p.stopAt !== 'script' && !p.terms.length && p.materialSource !== 'local');
-}
-
-const aiIdentity = (
-  snapshot: Awaited<ReturnType<NimiElectronAppBusinessServices['aiConfig']['get']>>,
-) =>
-  JSON.stringify([
-    snapshot.revision,
-    snapshot.effectiveSelections.map((s) => [
-      s.capabilityContract,
-      s.state,
-      s.resource?.oneofKind,
-      s.resource?.oneofKind === 'local'
-        ? s.resource.local.loadoutRef
-        : s.resource?.oneofKind === 'cloud'
-          ? [s.resource.cloud.target.connectorRef, s.resource.cloud.target.target.provider, s.resource.cloud.target.target.modelId]
-          : s.resource?.oneofKind === 'external'
-            ? [s.resource.external.executor.executorRef, s.resource.external.target.targetRef]
-            : null,
-    ]),
-  ]);
 const mimeExt: Record<string, string> = {
   'audio/wav': 'wav',
   'audio/x-wav': 'wav',
@@ -117,22 +70,6 @@ export function mediaImport(name: unknown, mediaType: unknown, size: unknown): M
     || !Number.isSafeInteger(size) || Number(size) < 1 || Number(size) > 256 * 1024 * 1024)
     throw new Error('请选择 256 MB 以内支持的媒体文件。');
   return { name, mediaType, size: Number(size) };
-}
-function selectionProfile(
-  snapshot: Awaited<ReturnType<NimiElectronAppBusinessServices['aiConfig']['get']>>,
-  capabilityContract: string,
-) {
-  const selected = snapshot.effectiveSelections.find((s) => s.capabilityContract === capabilityContract);
-  return (
-    selected?.capabilityProfile
-    ?? (selected?.resource?.oneofKind === 'local'
-      ? selected.resource.local.capabilityProfile
-      : selected?.resource?.oneofKind === 'cloud'
-        ? selected.resource.cloud.target.capabilityProfile
-        : selected?.resource?.oneofKind === 'external'
-          ? selected.resource.external.target.capabilityProfile
-          : undefined)
-  );
 }
 function musicProfile(snapshot: Awaited<ReturnType<NimiElectronAppBusinessServices['aiConfig']['get']>>, p: ProductionParams) {
   const profile = selectionProfile(snapshot, 'music.generate');
@@ -343,7 +280,7 @@ export class ProductionController {
     this.assertLive();
     const voices = await this.services.aiConfig.listOptions({
       kind: 'preset-voices',
-      slotId: AI_SLOTS.narration,
+      slotId: 'narration',
     });
     this.assertLive();
     if (voices.kind !== 'preset-voices') throw new Error('未能读取配音模型的预设声音。');
@@ -351,6 +288,19 @@ export class ProductionController {
   }
   private readSlotSnapshot(slotId: AiSlotId) {
     return this.services.aiConfig.get({ slotId });
+  }
+  private async captureSlots(slots: AiSlotId[], p: ProductionParams) {
+    const config: Task['slotConfig'] = {};
+    await Promise.all(slots.map(async slotId => {
+      const snapshot = await this.readSlotSnapshot(slotId);
+      config[slotId] = captureSlot(slotId, snapshot);
+      if (slotId === 'music') musicProfile(snapshot, p);
+      if (slotId === 'narration' && p.voiceReference && needsVoiceCreation(snapshot)) {
+        config.voice = captureSlot('voice', await this.readSlotSnapshot('voice'));
+      }
+    }));
+    this.assertLive();
+    return config;
   }
   async start(input: unknown, seed?: Task) {
     await this.ready;
@@ -364,17 +314,9 @@ export class ProductionController {
           throw new Error(`请先在业务设置中填写 ${p.materialSource} API key。`);
       }
     }
-    if (p.stopAt === 'video' && p.musicVolume > 0 && p.music !== 'none') {
-      if (['ai', 'video'].includes(p.music)) musicProfile(await this.readSlotSnapshot(AI_SLOTS.music), p);
-      else if (!p.musicAssets.length) throw new Error('请先导入背景音乐。');
-    }
-    const needsNarration = p.narration === 'auto' && !seed?.audio &&
-      STAGES.indexOf(p.stopAt) >= STAGES.indexOf('audio');
-    const [text, narration] = await Promise.all([
-      needsTextModel(p) ? this.readSlotSnapshot(AI_SLOTS.text) : undefined,
-      needsNarration ? this.readSlotSnapshot(AI_SLOTS.narration) : undefined,
-    ]);
-    this.assertLive();
+    if (p.stopAt === 'video' && p.musicVolume > 0 && ['upload', 'random'].includes(p.music) && !p.musicAssets.length)
+      throw new Error('请先导入背景音乐。');
+    const slotConfig = await this.captureSlots(productionSlots(p, seed), p);
     const ids: string[] = [];
     for (let variant = 0; variant < p.batch; variant++) {
       const now = new Date().toISOString();
@@ -383,15 +325,7 @@ export class ProductionController {
         createdAt: now,
         updatedAt: now,
         params: p,
-        ...(text && {
-          configSlotId: AI_SLOTS.text,
-          configRevision: text.revision,
-          configIdentity: aiIdentity(text),
-        }),
-        ...(narration && {
-          narrationConfigRevision: narration.revision,
-          narrationConfigIdentity: aiIdentity(narration),
-        }),
+        slotConfig,
         variant,
         state: 'queued',
         stage: 'script',
@@ -457,23 +391,11 @@ export class ProductionController {
     if (!['paused', 'failed', 'stopped'].includes(t.state)) throw new Error('该任务当前不可继续。');
     if (t.jobs.some((j) => ['submitting', 'uncertain'].includes(j.state) && !j.id && !j.submissionId))
       throw new Error('上次提交的结果还不确定。请先核对服务商的用量记录，避免重复计费。');
-    await this.config(t);
-    if (
-      !t.audio &&
-      STAGES.indexOf(t.params.stopAt) >= STAGES.indexOf('audio') &&
-      t.params.narration === 'auto' &&
-      t.narrationConfigRevision &&
-      t.configSlotId !== AI_SLOTS.narration
-    ) {
-      const narrationSnapshot = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
-      if (
-        narrationSnapshot.revision !== t.narrationConfigRevision ||
-        !t.narrationConfigIdentity ||
-        aiIdentity(narrationSnapshot) !== t.narrationConfigIdentity
-      )
-        throw new Error(
-          'AI 配置已改变。请先查询原任务，确认费用和结果后再创建新任务。',
-        );
+    if (!t.audio && t.params.narration === 'auto' && t.slotConfig?.narration &&
+        !t.jobs.some(job => job.stage === 'narration' && job.id) && !this.canReusePreview(t)) {
+      await this.config(t, 'narration');
+      if (t.slotConfig.voice && !t.jobs.some(job => job.stage === 'voice-create' && job.id))
+        await this.config(t, 'voice');
     }
     t.state = 'queued';
     delete t.error;
@@ -564,20 +486,22 @@ export class ProductionController {
       this.active = false;
     }
   }
-  private async config(t: Task, signal?: AbortSignal) {
+  private async config(t: Task, slotId: AiSlotId, signal?: AbortSignal) {
     this.assertLive(signal);
-    if (!t.configSlotId && !needsTextModel(t.params)) return;
-    const snap = await this.services.aiConfig.get({ slotId: t.configSlotId ?? AI_SLOTS.text });
+    const saved = t.slotConfig?.[slotId];
+    if (!saved) throw new Error('缺少已确认的 AI 配置，请核对原任务后创建新任务。');
+    const snapshot = await this.readSlotSnapshot(slotId);
     this.assertLive(signal);
-    if (
-      snap.revision !== t.configRevision ||
-      !t.configIdentity ||
-      aiIdentity(snap) !== t.configIdentity
-    )
-      throw new Error('AI 配置已改变，任务已暂停。可以在制作记录中查看已完成的部分。');
+    if (captureSlot(slotId, snapshot).identity !== saved.identity)
+      throw new Error('AI 配置已改变，任务已暂停。请核对已完成的部分后创建新任务。');
+    return { snapshot, selection: selectionForSlot(slotId, saved) };
+  }
+  private canReusePreview(t: Task) {
+    const p = t.params;
+    return p.narration === 'auto' && !!p.preview && !!t.slotConfig?.narration &&
+      p.previewKey === narrationKey(p, t.script, narrationIdentity(t.slotConfig));
   }
   private async text(prompt: string, signal: AbortSignal, task?: Task, stage = 'text'): Promise<string> {
-    if (task) await this.config(task, signal);
     let attempt = task?.jobs.find((j) => j.stage === stage);
     if (task && attempt?.state === 'consumed') {
       const saved = task.artifacts.find((a) => a.name === `${stage}-response.json`);
@@ -595,6 +519,9 @@ export class ProductionController {
     }
     if (attempt && attempt.state !== 'rejected')
       throw new Error('本步骤已有文字请求，不能自动重放。请检查原响应或编辑参数后显式创建新任务。');
+    const selection = task ? (await this.config(task, 'main', signal)).selection
+      : selectionForSlot('main', captureSlot('main', await this.readSlotSnapshot('main')));
+    this.assertLive(signal);
     if (task) {
       if (attempt) attempt.state = 'submitting';
       else { attempt = { stage, type: 'text-generate', state: 'submitting' }; task.jobs.push(attempt); }
@@ -613,7 +540,7 @@ export class ProductionController {
         ],
         maxTokens: 3000,
       },
-      { signal, selection: { slotId: AI_SLOTS.text } },
+      { signal, selection },
     );
     this.assertLive(signal);
     if (task && attempt) {
@@ -621,7 +548,6 @@ export class ProductionController {
       attempt.state = 'consumed';
       await this.document(task, `${stage}-response.json`, result, signal);
       await this.save(task);
-      await this.config(task, signal);
     }
     return this.completedText(result);
     } catch (e) {
@@ -662,10 +588,11 @@ export class ProductionController {
   private async runJob(
     t: Task,
     stage: string,
-    spec: NimiLocalAppScenarioJobSpec,
+    slotId: AiSlotId,
     signal: AbortSignal,
+    prepare: (snapshot: Awaited<ReturnType<ProductionController['readSlotSnapshot']>>) => Promise<NimiLocalAppScenarioJobSpec>,
   ) {
-    await this.config(t, signal);
+    this.assertLive(signal);
     let record = t.jobs.find((j) => j.stage === stage);
     let job: NimiLocalAppScenarioJob;
     if (record?.id) job = (await this.services.ai.scenarioJobs.get(record.id)).job;
@@ -678,6 +605,9 @@ export class ProductionController {
     } else {
       if (record && record.state !== 'rejected')
         throw new Error('无法确认上次请求是否已执行，请先核对用量记录。');
+      const { snapshot, selection } = await this.config(t, slotId, signal);
+      const spec = await prepare(snapshot);
+      this.assertLive(signal);
       if (record) {
         record.state = 'submitting';
         delete record.reasonCode;
@@ -694,7 +624,7 @@ export class ProductionController {
       try {
         job = (
           await this.services.ai.scenarioJobs.submit(spec, {
-            selection: { slotId: slotForJobSpec(spec) },
+            selection,
             ...(record.submissionId ? { clientSubmissionId: record.submissionId } : {}),
           })
         ).job;
@@ -738,7 +668,7 @@ export class ProductionController {
       job = (await this.services.ai.scenarioJobs.get(job.jobId)).job;
       this.assertLive(signal);
     }
-    await this.config(t, signal);
+    this.assertLive(signal);
     if (job.status !== 'completed')
       throw new Error(
         `${stage}：${job.reasonDetail || job.reasonCode || job.status} (Job ${job.jobId})`,
@@ -851,141 +781,131 @@ export class ProductionController {
     t.stage = stage;
     t.progress = STAGES.indexOf(stage) * 15;
     await this.save(t);
-    await this.config(t, signal);
   }
   private async synthesize(t: Task, script: string, signal: AbortSignal) {
-    const narrationText = prepareNarrationText(script);
-    const p = t.params;
-    let voice = p.voice;
-    await this.config(t, signal);
-    const synthConfig = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
-    this.assertLive(signal);
-    if (
-      t.narrationConfigRevision &&
-      (synthConfig.revision !== t.narrationConfigRevision ||
-        !t.narrationConfigIdentity ||
-        aiIdentity(synthConfig) !== t.narrationConfigIdentity)
-    ) {
-      throw new Error('AI 配置已改变，任务已暂停。可以在制作记录中查看已完成的部分。');
-    }
-    const synthProfile = selectionProfile(synthConfig, 'audio.synthesize');
-    const speechProfile = synthProfile?.detail?.oneofKind === 'speech' ? synthProfile.detail.speech : undefined;
-    const identityRole = synthProfile?.inputRoles.find((r) => r.role === 'identity' && r.mediaKind === 'audio');
-    const performanceRole = synthProfile?.inputRoles.find((r) => r.role === 'performance' && r.mediaKind === 'audio');
-    const speechInputs: {
-      role: 'identity' | 'performance';
-      ref: { artifactId: string };
-      mediaKind: 'audio';
-      attributes?: { transcriptText: string };
-    }[] = [];
-    const uploadReference = async (a: MediaAsset) => {
-      validateAsset(a);
-      // Explicit rate/channel conversion requires a canonical input. First
-      // capture the owned App asset, then transform that returned artifact.
-      const captured = await this.services.ai.artifacts.upload({
-        mimeType: (a.mediaType === 'audio/x-wav' ? 'audio/wav' : a.mediaType) as 'audio/wav' | 'audio/mpeg' | 'audio/flac',
-        source: { kind: 'app-asset', relativePath: a.relativePath },
-        audioPreparation: { profile: 'canonical-pcm-v1' },
-      });
-      this.assertLive(signal);
-      if (!captured.audioInfo) throw new Error('参考音频准备没有返回真实时间轴。');
-      const maxRefSec = speechProfile?.maxReferenceDurationSeconds;
-      if (maxRefSec && captured.audioInfo.frameCount > captured.audioInfo.sampleRateHz * maxRefSec)
-        throw new Error('参考音频时长超过所选资源的限制。');
-      if (captured.audioInfo.sampleRateHz === 24000 && captured.audioInfo.channels === 1) return captured;
-      return this.services.ai.artifacts.upload({
-        mimeType: 'audio/wav',
-        source: { kind: 'artifact', artifactId: captured.artifactId },
-        audioPreparation: {
-          profile: 'canonical-pcm-v1',
-          targetSampleRateHz: 24000,
-          channelMode: captured.audioInfo.channels === 2 ? 'STEREO_TO_MONO' : 'PRESERVE',
-        },
-      });
-    };
-    if (p.performanceReference) {
-      if (!performanceRole)
-        throw new Error('当前合成资源未声明独立演绎音频支持。请在Nimi选择支持该输入的资源。');
-      if (!p.performanceText.trim())
-        throw new Error('演绎示范需要在资源限值内的真实逐字稿。');
-      const uploaded = await uploadReference(p.performanceReference);
-      speechInputs.push({
-        role: 'performance',
-        ref: { artifactId: uploaded.artifactId },
-        mediaKind: 'audio',
-        attributes: { transcriptText: p.performanceText },
-      });
-    }
-    let hasIdentityInput = false;
-    if (p.voiceReference && identityRole) {
-      if (voice) throw new Error('参考声音与既有声音不能同时选择。');
-      if (p.referenceText.trim()) throw new Error('当前资源的声音身份条件只接受音频，身份逐字稿不能被忽略。演绎逐字稿请填写在独立演绎栏。');
-      const uploaded = await uploadReference(p.voiceReference);
-      speechInputs.push({
-        role: 'identity',
-        ref: { artifactId: uploaded.artifactId },
-        mediaKind: 'audio',
-      });
-      hasIdentityInput = true;
-    }
+    const { job, record } = await this.runJob(t, 'narration', 'narration', signal, async synthConfig => {
+      const narrationText = prepareNarrationText(script);
+      const p = t.params;
+      let voice = p.voice;
+      if (voice?.type === 'preset') {
+        const selectedId = voice.id;
+        const presets = await this.narrationPresets();
+        this.assertLive(signal);
+        if (!presets.some(preset => preset.id === selectedId))
+          throw new Error('原预设声音已不可用。请在配音页改选当前模型的声音，或选择默认声音后重新制作。');
+      }
+      const synthProfile = selectionProfile(synthConfig, 'audio.synthesize');
+      const speechProfile = synthProfile?.detail?.oneofKind === 'speech' ? synthProfile.detail.speech : undefined;
+      const identityRole = synthProfile?.inputRoles.find((r) => r.role === 'identity' && r.mediaKind === 'audio');
+      const performanceRole = synthProfile?.inputRoles.find((r) => r.role === 'performance' && r.mediaKind === 'audio');
+      const speechInputs: {
+        role: 'identity' | 'performance';
+        ref: { artifactId: string };
+        mediaKind: 'audio';
+        attributes?: { transcriptText: string };
+      }[] = [];
+      const uploadReference = async (a: MediaAsset) => {
+        validateAsset(a);
+        // Explicit rate/channel conversion requires a canonical input. First
+        // capture the owned App asset, then transform that returned artifact.
+        const captured = await this.services.ai.artifacts.upload({
+          mimeType: (a.mediaType === 'audio/x-wav' ? 'audio/wav' : a.mediaType) as 'audio/wav' | 'audio/mpeg' | 'audio/flac',
+          source: { kind: 'app-asset', relativePath: a.relativePath },
+          audioPreparation: { profile: 'canonical-pcm-v1' },
+        });
+        this.assertLive(signal);
+        if (!captured.audioInfo) throw new Error('参考音频准备没有返回真实时间轴。');
+        const maxRefSec = speechProfile?.maxReferenceDurationSeconds;
+        if (maxRefSec && captured.audioInfo.frameCount > captured.audioInfo.sampleRateHz * maxRefSec)
+          throw new Error('参考音频时长超过所选资源的限制。');
+        if (captured.audioInfo.sampleRateHz === 24000 && captured.audioInfo.channels === 1) return captured;
+        return this.services.ai.artifacts.upload({
+          mimeType: 'audio/wav',
+          source: { kind: 'artifact', artifactId: captured.artifactId },
+          audioPreparation: {
+            profile: 'canonical-pcm-v1',
+            targetSampleRateHz: 24000,
+            channelMode: captured.audioInfo.channels === 2 ? 'STEREO_TO_MONO' : 'PRESERVE',
+          },
+        });
+      };
+      if (p.performanceReference) {
+        if (!performanceRole)
+          throw new Error('当前合成资源未声明独立演绎音频支持。请在Nimi选择支持该输入的资源。');
+        if (!p.performanceText.trim())
+          throw new Error('演绎示范需要在资源限值内的真实逐字稿。');
+        const uploaded = await uploadReference(p.performanceReference);
+        speechInputs.push({
+          role: 'performance',
+          ref: { artifactId: uploaded.artifactId },
+          mediaKind: 'audio',
+          attributes: { transcriptText: p.performanceText },
+        });
+      }
+      let hasIdentityInput = false;
+      if (p.voiceReference && identityRole) {
+        if (voice) throw new Error('参考声音与既有声音不能同时选择。');
+        if (p.referenceText.trim()) throw new Error('当前资源的声音身份条件只接受音频，身份逐字稿不能被忽略。演绎逐字稿请填写在独立演绎栏。');
+        const uploaded = await uploadReference(p.voiceReference);
+        speechInputs.push({
+          role: 'identity',
+          ref: { artifactId: uploaded.artifactId },
+          mediaKind: 'audio',
+        });
+        hasIdentityInput = true;
+      }
 
-    if (p.voiceReference && !hasIdentityInput) {
-      if (voice) throw new Error('参考声音与既有声音不能同时选择。');
-      const voiceConfig = await this.readSlotSnapshot(AI_SLOTS.voice);
-      const voiceCap = selectionProfile(voiceConfig, 'voice.create');
-      const voiceSpeech = voiceCap?.detail?.oneofKind === 'speech' ? voiceCap.detail.speech : undefined;
-      const refRole = voiceCap?.inputRoles.find((r) => r.role === 'reference' && r.mediaKind === 'audio');
-      if (!refRole || refRole.carrierMode === 'https_url_only')
-        throw new Error('当前声音创建资源不接受此本地音频；不会自动发布私有音频作为URI。');
-      if (!refRole.acceptedMimeTypes.length)
-        throw new Error('当前声音创建资源未列举支持的音频格式，无法确认此输入。请选取已列明格式的资源。');
-      if (!refRole.acceptedMimeTypes.includes(p.voiceReference.mediaType))
-        throw new Error('参考音频格式不在当前声音资源声明的列表中。');
-      if (
-        (voiceSpeech?.referenceTextMode === 'unsupported' && p.referenceText.trim()) ||
-        (voiceSpeech?.referenceTextMode === 'required' && !p.referenceText.trim())
-      )
-        throw new Error('参考逐字稿与当前声音资源的输入要求不一致。');
-      const file = await this.materialize(
-        p.voiceReference,
-        `${t.id}/voice-reference.${mimeExt[p.voiceReference.mediaType]}`,
-        signal,
-      );
-      const uploadedRef = await this.services.ai.artifacts.uploadStream({
-        mimeType: (p.voiceReference.mediaType === 'audio/x-wav' ? 'audio/wav' : p.voiceReference.mediaType) as 'audio/wav' | 'audio/mpeg' | 'audio/flac',
-        signal,
-        body: new Uint8Array(await readFile(path.join(this.media.paths.scratchRoot, file))),
-      });
-      const { job, record } = await this.runJob(
-        t,
-        'voice-create',
-        {
-          type: 'voice-create',
-          creationSource: 'reference-audio',
-          inputs: [
-            {
-              role: 'reference',
-              ref: { artifactId: uploadedRef.artifactId },
-              mediaKind: 'audio',
-            },
-          ],
-          languageHints: [p.language],
-          preferredName: p.topic.slice(0, 40),
-          text: p.referenceText,
-        },
-        signal,
-      );
-      const result = await this.services.ai.scenarioJobs.get(job.jobId);
-      this.assertLive(signal);
-      if (!result.voiceReference) throw new Error('声音创建完成但没有可用引用。');
-      voice = { type: 'voice-asset', id: result.voiceReference.voiceAssetId };
-      record.state = 'consumed';
-      await this.save(t);
-    }
-    const { job, record } = await this.runJob(
-      t,
-      'narration',
-      {
+      if (p.voiceReference && !hasIdentityInput) {
+        if (voice) throw new Error('参考声音与既有声音不能同时选择。');
+        const reference = p.voiceReference;
+        const { job, record } = await this.runJob(t, 'voice-create', 'voice', signal, async voiceConfig => {
+          const voiceCap = selectionProfile(voiceConfig, 'voice.create');
+          const voiceSpeech = voiceCap?.detail?.oneofKind === 'speech' ? voiceCap.detail.speech : undefined;
+          const refRole = voiceCap?.inputRoles.find((r) => r.role === 'reference' && r.mediaKind === 'audio');
+          if (!refRole || refRole.carrierMode === 'https_url_only')
+            throw new Error('当前声音创建资源不接受此本地音频；不会自动发布私有音频作为URI。');
+          if (!refRole.acceptedMimeTypes.length)
+            throw new Error('当前声音创建资源未列举支持的音频格式，无法确认此输入。请选取已列明格式的资源。');
+          if (!refRole.acceptedMimeTypes.includes(reference.mediaType))
+            throw new Error('参考音频格式不在当前声音资源声明的列表中。');
+          if (
+            (voiceSpeech?.referenceTextMode === 'unsupported' && p.referenceText.trim()) ||
+            (voiceSpeech?.referenceTextMode === 'required' && !p.referenceText.trim())
+          )
+            throw new Error('参考逐字稿与当前声音资源的输入要求不一致。');
+          const file = await this.materialize(
+            reference,
+            `${t.id}/voice-reference.${mimeExt[reference.mediaType]}`,
+            signal,
+          );
+          const uploadedRef = await this.services.ai.artifacts.uploadStream({
+            mimeType: (reference.mediaType === 'audio/x-wav' ? 'audio/wav' : reference.mediaType) as 'audio/wav' | 'audio/mpeg' | 'audio/flac',
+            signal,
+            body: new Uint8Array(await readFile(path.join(this.media.paths.scratchRoot, file))),
+          });
+          return {
+            type: 'voice-create',
+            creationSource: 'reference-audio',
+            inputs: [
+              {
+                role: 'reference',
+                ref: { artifactId: uploadedRef.artifactId },
+                mediaKind: 'audio',
+              },
+            ],
+            languageHints: [p.language],
+            preferredName: p.topic.slice(0, 40),
+            text: p.referenceText,
+          };
+        });
+        const result = await this.services.ai.scenarioJobs.get(job.jobId);
+        this.assertLive(signal);
+        if (!result.voiceReference) throw new Error('声音创建完成但没有可用引用。');
+        voice = { type: 'voice-asset', id: result.voiceReference.voiceAssetId };
+        record.state = 'consumed';
+        await this.save(t);
+      }
+      return {
         type: 'speech-synthesize',
         text: narrationText,
         language: '',
@@ -995,9 +915,8 @@ export class ProductionController {
         timingMode: 'none',
         voiceRenderHints: null,
         ...(speechInputs.length ? { inputs: speechInputs } : {}),
-      },
-      signal,
-    );
+      };
+    });
     const assets = await this.adopt(t, job, 'original-narration', signal);
     const audio = assets.find((a) => a.mediaType.startsWith('audio/'));
     if (!audio) throw new Error('合成完成但未返回音频。');
@@ -1046,20 +965,10 @@ export class ProductionController {
         t.audio = await this.consumeFile(t, audioFile, 'audio', 'audio/wav', signal);
         t.audio.duration = info.duration;
       } else {
-        let canReusePreview = false;
-        if (p.narration === 'auto' && p.preview && p.previewKey) {
-          const narrationConfig = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
-          this.assertLive(signal);
-          const narrationIdentity = aiIdentity(narrationConfig);
-          const expectedNarrationIdentity = t.narrationConfigIdentity || narrationIdentity;
-          canReusePreview =
-            narrationIdentity === expectedNarrationIdentity &&
-            p.previewKey === narrationKey(p, t.script, narrationIdentity);
-        }
         const original =
           p.narration === 'upload'
             ? p.audio!
-            : canReusePreview
+            : this.canReusePreview(t)
               ? p.preview!
               : await this.synthesize(t, t.script, signal);
         const originalFile = await this.materialize(
@@ -1087,7 +996,7 @@ export class ProductionController {
     if (p.stopAt === 'audio') return;
     await this.stage(t, 'subtitle', signal);
     let subtitleFile = '';
-    if (p.subtitle && p.narration !== 'none' && !t.cues.length) {
+    if (p.subtitle && p.narration !== 'none' && !t.cues.length && !t.artifacts.some(a => a.name === 'words.json')) {
       const split = await this.media.call<{ chunks: { file: string; offset: number }[] }>(
         'split-audio',
         { file: audioFile, prefix: `${t.id}/stt` },
@@ -1096,17 +1005,15 @@ export class ProductionController {
       const words: Task['words'] = [];
       const raw: unknown[] = [];
       for (const [i, chunk] of split.chunks.entries()) {
-        const uploadedChunk = await this.services.ai.artifacts.uploadStream({
-          mimeType: 'audio/wav',
-          signal,
-          body: new Uint8Array(
-            await readFile(path.join(this.media.paths.scratchRoot, chunk.file)),
-          ),
-        });
-        const { job, record } = await this.runJob(
-          t,
-          `transcription-${i}`,
-          {
+        const { job, record } = await this.runJob(t, `transcription-${i}`, 'subtitle', signal, async () => {
+          const uploadedChunk = await this.services.ai.artifacts.uploadStream({
+            mimeType: 'audio/wav',
+            signal,
+            body: new Uint8Array(
+              await readFile(path.join(this.media.paths.scratchRoot, chunk.file)),
+            ),
+          });
+          return {
             type: 'speech-transcribe',
             mimeType: 'audio/wav',
             language: p.language,
@@ -1120,9 +1027,8 @@ export class ProductionController {
                 mediaKind: 'audio',
               },
             ],
-          },
-          signal,
-        );
+          };
+        });
         if (!job.transcription) throw new Error('没有收到字幕转写结果。');
         raw.push({ offset: chunk.offset, transcription: job.transcription });
         await this.document(t, 'transcription-original.json', raw, signal);
@@ -1155,72 +1061,78 @@ export class ProductionController {
     await this.save(t);
     if (p.stopAt === 'subtitle') return;
     await this.stage(t, 'materials', signal);
-    if (!t.materials.length) {
+    const generated = p.materialSource === 'ai-image' || p.materialSource === 'ai-video';
+    if (!t.materials.length || generated) {
       if (p.materialSource === 'local') {
         if (!p.materials.length) throw new Error('请导入图片或视频素材。');
         t.materials = structuredClone(p.materials);
-      } else if (['ai-image', 'ai-video'].includes(p.materialSource)) {
+      } else if (generated) {
         for (const [i, term] of (t.terms.length ? t.terms : [p.topic]).entries()) {
-          let spec: NimiLocalAppScenarioJobSpec;
-          if (p.materialSource === 'ai-image')
-            spec = {
-              type: 'image-generate',
-              prompt: `${term}. ${p.topic}`,
-              negativePrompt: '',
-              n: 1,
-              size: '',
-              aspectRatio: p.aspect,
-              quality: '',
-              style: '',
-            };
-          else {
-            const inputs: Extract<
-              NimiLocalAppScenarioJobSpec,
-              { type: 'video-generate' }
-            >['inputs'][number][] = [];
-            const refs = p.videoMode === 't2v' ? [] : p.materials.filter((a) => a.mediaType.startsWith('image/'));
-            if (p.videoMode !== 't2v' && !refs.length)
-              throw new Error('图生视频需要导入参考图片。');
-            if (p.videoMode === 'i2v-first-last' && refs.length !== 2)
-              throw new Error('首尾帧视频需要按顺序导入两张参考图片。');
-            for (const [j, a] of refs.entries()) {
-              const read = await this.services.storage.assets.read({
-                relativePath: a.relativePath,
-              });
-              const chunks: Uint8Array[] = [];
-              for await (const c of read.body) chunks.push(c);
-              const uploaded = await this.services.ai.artifacts.uploadStream({
-                mimeType: a.mediaType as 'image/png',
-                signal,
-                body: new Uint8Array(Buffer.concat(chunks)),
-              });
-              inputs.push({
-                role:
-                  p.videoMode === 'i2v-reference'
-                    ? 'reference'
-                    : j === 0
-                      ? 'first_frame'
-                      : 'last_frame',
-                ref: { artifactId: uploaded.artifactId },
-                mediaKind: 'image',
-              });
-              if (p.videoMode === 'i2v-first-frame') break;
+          const stage = `material-${i}`;
+          if (t.jobs.some(job => job.stage === stage && job.state === 'consumed')) continue;
+          const slot = p.materialSource === 'ai-image' ? 'image' : 'video';
+          const { job, record } = await this.runJob(t, stage, slot, signal, async () => {
+            let spec: NimiLocalAppScenarioJobSpec;
+            if (p.materialSource === 'ai-image')
+              spec = {
+                type: 'image-generate',
+                prompt: `${term}. ${p.topic}`,
+                negativePrompt: '',
+                n: 1,
+                size: '',
+                aspectRatio: p.aspect,
+                quality: '',
+                style: '',
+              };
+            else {
+              const inputs: Extract<
+                NimiLocalAppScenarioJobSpec,
+                { type: 'video-generate' }
+              >['inputs'][number][] = [];
+              const refs = p.videoMode === 't2v' ? [] : p.materials.filter((a) => a.mediaType.startsWith('image/'));
+              if (p.videoMode !== 't2v' && !refs.length)
+                throw new Error('图生视频需要导入参考图片。');
+              if (p.videoMode === 'i2v-first-last' && refs.length !== 2)
+                throw new Error('首尾帧视频需要按顺序导入两张参考图片。');
+              for (const [j, a] of refs.entries()) {
+                const read = await this.services.storage.assets.read({
+                  relativePath: a.relativePath,
+                });
+                const chunks: Uint8Array[] = [];
+                for await (const c of read.body) chunks.push(c);
+                const uploaded = await this.services.ai.artifacts.uploadStream({
+                  mimeType: a.mediaType as 'image/png',
+                  signal,
+                  body: new Uint8Array(Buffer.concat(chunks)),
+                });
+                inputs.push({
+                  role:
+                    p.videoMode === 'i2v-reference'
+                      ? 'reference'
+                      : j === 0
+                        ? 'first_frame'
+                        : 'last_frame',
+                  ref: { artifactId: uploaded.artifactId },
+                  mediaKind: 'image',
+                });
+                if (p.videoMode === 'i2v-first-frame') break;
+              }
+              spec = {
+                type: 'video-generate',
+                prompt: `${term}. ${p.topic}`,
+                negativePrompt: '',
+                mode: p.videoMode,
+                inputs,
+                options: {
+                  resolution: p.videoResolution,
+                  ratio: p.aspect,
+                  durationSeconds: p.videoDuration,
+                  generateAudio: p.generateAudio,
+                },
+              };
             }
-            spec = {
-              type: 'video-generate',
-              prompt: `${term}. ${p.topic}`,
-              negativePrompt: '',
-              mode: p.videoMode,
-              inputs,
-              options: {
-                resolution: p.videoResolution,
-                ratio: p.aspect,
-                durationSeconds: p.videoDuration,
-                generateAudio: p.generateAudio,
-              },
-            };
-          }
-          const { job, record } = await this.runJob(t, `material-${i}`, spec, signal);
+            return spec;
+          });
           t.materials.push(
             ...(await this.adopt(t, job, `material-${i}`, signal)).filter((a) =>
               /^(image|video)\//.test(a.mediaType),
@@ -1255,11 +1167,16 @@ export class ProductionController {
       }
     }
     if (!t.materials.length) throw new Error('没有可用素材。');
-    if (p.matchMaterials) {
-      await this.config(t, signal);
+    if (p.matchMaterials && !t.artifacts.some(a => a.name === 'material-ranking.json')) {
+      if (t.jobs.some(job => job.stage === 'material-ranking'))
+        throw new Error('原素材匹配请求尚未确认，不能自动重放。请核对用量记录。');
+      const { selection } = await this.config(t, 'embed', signal);
+      const ranking: Task['jobs'][number] = { stage: 'material-ranking', type: 'text-embed', state: 'submitting' };
+      t.jobs.push(ranking);
+      await this.save(t);
       const result = await this.services.ai.scenario.execute(
         { type: 'text-embed', inputs: [t.script, ...t.materials.map((a) => a.source || a.name)] },
-        { signal, selection: { slotId: AI_SLOTS.embed } },
+        { signal, selection },
       );
       if (
         result.output.type !== 'text-embed' ||
@@ -1267,7 +1184,7 @@ export class ProductionController {
         !result.output.spaceId
       )
         throw new Error('素材排序未返回同一 embedding space 的完整向量。');
-      await this.config(t, signal);
+      this.assertLive(signal);
       const [query, ...vectors] = result.output.vectors;
       if (!query.length || vectors.some((v) => v.length !== query.length || v.some((n) => !Number.isFinite(n))))
         throw new Error('素材向量维度或数值不一致。');
@@ -1279,6 +1196,8 @@ export class ProductionController {
         .map((a, i) => ({ a, s: score(vectors[i]) }))
         .sort((a, b) => b.s - a.s);
       t.materials = ranked.map((x) => x.a);
+      ranking.state = 'consumed';
+      ranking.traceId = result.traceId;
       await this.document(t, 'material-ranking.json', {
         spaceId: result.output.spaceId, traceId: result.traceId,
         materials: ranked.map(({ a, s }) => ({ relativePath: a.relativePath, description: a.source || a.name, score: s })),
@@ -1307,63 +1226,63 @@ export class ProductionController {
           ];
         music = await this.materialize(a, `${t.id}/music.${mimeExt[a.mediaType]}`, signal);
       } else {
-        await this.config(t, signal);
-        const snapshot = await this.readSlotSnapshot(AI_SLOTS.music);
-        const profile = musicProfile(snapshot, p);
-        let videoReference: { artifactId: string } | undefined;
-        if (p.music === 'video') {
-          const provisional = await this.media.call<RenderResult>(
-            'render',
-            {
-              params: p,
-              materials: materialFiles,
-              audio: audioFile,
-              subtitle: subtitleFile,
-              music: '',
-              combined: `${t.id}/condition-combined.mp4`,
-              output: `${t.id}/condition.mp4`,
-            },
-            signal,
-          );
-          const original = await this.consumeFile(
-            t,
-            provisional.video,
-            'video-condition',
-            'video/mp4',
-            signal,
-          );
-          original.duration = provisional.probe.duration;
-          await this.save(t);
-          const bytes = new Uint8Array(
-            await readFile(path.join(this.media.paths.scratchRoot, provisional.video)),
-          );
-          if (bytes.length > profile.maxVideoReferenceBytes)
-            throw new Error('真实条件视频超出所选资源的字节限值；原视频已保留。');
-          const uploaded = await this.services.ai.artifacts.uploadStream({
-            mimeType: 'video/mp4',
-            body: bytes,
-            signal,
-          });
-          videoReference = { artifactId: uploaded.artifactId };
-        }
-        const spec: NimiLocalAppScenarioJobSpec = {
-          type: 'music-generate',
-          prompt: p.musicPrompt || `Instrumental soundtrack for ${p.topic}`,
-          lyrics: '',
-          ...(videoReference
-            ? { videoReference }
-            : {
-                instrumental: true,
-                durationSeconds: Math.max(
-                  3,
-                  Math.min(
-                    profile.maxDurationSeconds,
-                    Math.ceil(t.audio!.duration || p.silentDuration),
+        const { job, record } = await this.runJob(t, 'music', 'music', signal, async snapshot => {
+          const profile = musicProfile(snapshot, p);
+          let videoReference: { artifactId: string } | undefined;
+          if (p.music === 'video') {
+            const provisional = await this.media.call<RenderResult>(
+              'render',
+              {
+                params: p,
+                materials: materialFiles,
+                audio: audioFile,
+                subtitle: subtitleFile,
+                music: '',
+                combined: `${t.id}/condition-combined.mp4`,
+                output: `${t.id}/condition.mp4`,
+              },
+              signal,
+            );
+            const original = await this.consumeFile(
+              t,
+              provisional.video,
+              'video-condition',
+              'video/mp4',
+              signal,
+            );
+            original.duration = provisional.probe.duration;
+            await this.save(t);
+            const bytes = new Uint8Array(
+              await readFile(path.join(this.media.paths.scratchRoot, provisional.video)),
+            );
+            if (bytes.length > profile.maxVideoReferenceBytes)
+              throw new Error('真实条件视频超出所选资源的字节限值；原视频已保留。');
+            const uploaded = await this.services.ai.artifacts.uploadStream({
+              mimeType: 'video/mp4',
+              body: bytes,
+              signal,
+            });
+            videoReference = { artifactId: uploaded.artifactId };
+          }
+          const spec: NimiLocalAppScenarioJobSpec = {
+            type: 'music-generate',
+            prompt: p.musicPrompt || `Instrumental soundtrack for ${p.topic}`,
+            lyrics: '',
+            ...(videoReference
+              ? { videoReference }
+              : {
+                  instrumental: true,
+                  durationSeconds: Math.max(
+                    3,
+                    Math.min(
+                      profile.maxDurationSeconds,
+                      Math.ceil(t.audio!.duration || p.silentDuration),
+                    ),
                   ),
-                ),
-              }),
-        };
-        const { job, record } = await this.runJob(t, 'music', spec, signal);
+                }),
+          };
+          return spec;
+        });
         if (!job.musicGeneration) throw new Error('音乐完成但没有结束信息。');
         t.musicGeneration = job.musicGeneration;
         const all = await this.adopt(t, job, 'music-original', signal);
@@ -1406,17 +1325,12 @@ export class ProductionController {
     text = text.trim();
     const p = validateParams({ ...(input as object), script: text });
     if (!this.media.availability().available) throw new Error('媒体运行条件不完整，请先准备 Python 与 FFmpeg。');
-    const config = await this.services.aiConfig.get({ slotId: AI_SLOTS.narration });
-    const narrationIdentity = aiIdentity(config);
+    const slotConfig = await this.captureSlots(['narration'], p);
     const now = new Date().toISOString();
     const t: Task = {
       id: randomUUID(),
       params: p,
-      configRevision: config.revision,
-      configIdentity: narrationIdentity,
-      configSlotId: AI_SLOTS.narration,
-      narrationConfigRevision: config.revision,
-      narrationConfigIdentity: narrationIdentity,
+      slotConfig,
       variant: 0,
       createdAt: now,
       updatedAt: now,
@@ -1436,7 +1350,7 @@ export class ProductionController {
     const control = new AbortController();
     this.previewWork.set(t.id, control);
     await this.save(t);
-    const result = this.finishPreview(t, p, text, originalScript, narrationIdentity, control);
+    const result = this.finishPreview(t, p, text, originalScript, narrationIdentity(slotConfig), control);
     // Remote clients read the persisted task; a lost connection must not repeat synthesis.
     void result.catch(() => undefined);
     return { taskId: t.id, result };

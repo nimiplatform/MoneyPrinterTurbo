@@ -1,3 +1,4 @@
+import { captureSlot, selectionForSlot } from '../production/slot-config.js';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import type { StudioPlatform, StudioCommand } from '../production/platform.js';
 import type { Task, MediaAsset } from '../production/types.js';
@@ -91,6 +92,8 @@ export function remoteProductionPlatform(
   }
 
   async function text(prompt: string) {
+    const snapshot = await scope.client.aiConfig.get({ slotId: 'main' });
+    scope.signal.throwIfAborted();
     const result = await scope.client.ai.scenario.execute(
       {
         type: 'text-generate',
@@ -103,7 +106,7 @@ export function remoteProductionPlatform(
         ],
         maxTokens: 3000,
       },
-      { signal: scope.signal, selection: { slotId: 'main' } },
+      { signal: scope.signal, selection: selectionForSlot('main', captureSlot('main', snapshot)) },
     );
     scope.signal.throwIfAborted();
     if (result.output.type !== 'text-generate' || result.output.finishReason !== 'stop') {

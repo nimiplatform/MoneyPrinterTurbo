@@ -138,16 +138,19 @@ export type JobRecord = {
   state: 'submitting' | 'known' | 'consumed' | 'uncertain' | 'rejected';
   type: string;
 };
+export type AiSlotId = 'main' | 'narration' | 'voice' | 'subtitle' | 'embed' | 'image' | 'video' | 'music';
+export type SlotCapture = {
+  identity: string;
+  expectedRevision: string;
+  expectedLocalLoadoutRef?: string;
+  expectedLocalLoadoutRevision?: string;
+};
 export type Task = {
   id: string;
   createdAt: string;
   updatedAt: string;
   params: ProductionParams;
-  configRevision?: string;
-  configIdentity?: string;
-  configSlotId?: string;
-  narrationConfigRevision?: string;
-  narrationConfigIdentity?: string;
+  slotConfig: Partial<Record<AiSlotId, SlotCapture>>;
   variant: number;
   state: 'queued' | 'running' | 'complete' | 'failed' | 'paused' | 'stopped';
   stage: Stage;

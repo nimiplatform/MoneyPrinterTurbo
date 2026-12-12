@@ -75,6 +75,7 @@ function createHarness(options = {}) {
         const slotId = options?.slotId ?? 'main';
         aiConfigCalls.push(options?.slotId ?? null);
         if (slotId === 'narration') return structuredClone(narrationSnapshot);
+        if (slotId === 'subtitle') return createSnapshot('sub-1', 'audio.transcribe', 'stt-1');
         return structuredClone(mainSnapshot);
       },
     },
@@ -211,7 +212,7 @@ function createHarness(options = {}) {
         const dest = path.join(scratchRoot, chunkFile);
         await mkdir(path.dirname(dest), { recursive: true });
         await writeFile(dest, Buffer.from('STT_CHUNK_WAV'));
-        return { chunks: [{ file: chunkFile, offset: 0 }] };
+        return { chunks: Array.from({ length: options.chunkCount || 1 }, (_, i) => ({ file: chunkFile, offset: i * 2 })) };
       }
       if (action === 'prepare-audio') {
         const dest = path.join(scratchRoot, payload.output);
@@ -506,4 +507,167 @@ test('narration presets expose only the production voice name and id', async () 
   } finally {
     await harness.controller.close();
   }
+});
+
+test('a local loadout change between subtitle chunks pauses only new submissions', async () => {
+  const harness = createHarness({ allowArtifactUpload: true, chunkCount: 2 });
+  const { controller, submittedJobs } = harness;
+  try {
+    const subtitle = createSnapshot('sub-1', 'audio.transcribe', 'stt-1');
+    subtitle.effectiveSelections[0].localLoadoutRevision = 'version-a';
+    const get = controller.services.aiConfig.get;
+    controller.services.aiConfig.get = async query => query.slotId === 'subtitle' ? structuredClone(subtitle) : get(query);
+    const submit = controller.services.ai.scenarioJobs.submit;
+    let original;
+    controller.services.ai.scenarioJobs.submit = async (spec, options) => {
+      const result = await submit(spec, options);
+      if (spec.type === 'speech-transcribe' && !original) {
+        original = result;
+        subtitle.effectiveSelections[0].localLoadoutRevision = 'version-b';
+      }
+      return result;
+    };
+    const { taskIds: [id] } = await controller.start({
+      ...structuredClone(defaultParams), script: '清晨的街道。', narration: 'auto', subtitle: true, stopAt: 'subtitle',
+    });
+    const task = await waitForTaskTerminal(controller, id);
+    assert.equal(task.state, 'paused', task.error);
+    assert.equal(submittedJobs.length, 2);
+    assert.deepEqual(submittedJobs[1].options.selection, {
+      slotId: 'subtitle', expectedRevision: 'sub-1', expectedLocalLoadoutRef: 'stt-1', expectedLocalLoadoutRevision: 'version-a',
+    });
+    const reads = [];
+    controller.services.ai.scenarioJobs.get = async id => { reads.push(id); return original; };
+    await controller.resume(id);
+    assert.equal((await waitForTaskTerminal(controller, id)).state, 'paused');
+    assert.deepEqual(reads, [original.job.jobId]);
+    assert.equal(submittedJobs.length, 2);
+    subtitle.effectiveSelections[0].localLoadoutRevision = 'version-a';
+    await controller.resume(id);
+    const done = await waitForTaskTerminal(controller, id);
+    assert.equal(done.state, 'complete', done.error);
+    assert.equal(done.words.length, 2);
+    assert.equal(submittedJobs.length, 3);
+    assert.deepEqual(submittedJobs[2].options.selection, submittedJobs[1].options.selection);
+  } finally { await controller.close(); }
+});
+
+test('the preview key binds the voice creation resource only when a reference needs it', async () => {
+  const { controller, submittedJobs } = createHarness({ allowArtifactUpload: true });
+  try {
+    const voice = createSnapshot('voice-1', 'voice.create', 'clone');
+    voice.effectiveSelections[0].localLoadoutRevision = 'v1';
+    voice.effectiveSelections[0].capabilityProfile = {
+      inputRoles: [{ role: 'reference', mediaKind: 'audio', acceptedMimeTypes: ['audio/wav'] }],
+    };
+    const get = controller.services.aiConfig.get;
+    controller.services.aiConfig.get = async query => query.slotId === 'voice' ? structuredClone(voice) : get(query);
+    controller.services.ai.scenarioJobs.get = async () => ({ voiceReference: { voiceAssetId: 'recorded' } });
+    const reference = await controller.importAsset('ref.wav', 'audio/wav', new Uint8Array(Buffer.from('STT_CHUNK_WAV')));
+    const params = { ...structuredClone(defaultParams), script: '一段旁白。', voiceReference: reference,
+      narration: 'auto', subtitle: false, stopAt: 'audio' };
+    const preview = await controller.preview(params, params.script);
+    assert.deepEqual(submittedJobs.map(job => job.options.selection.slotId), ['voice', 'narration']);
+    assert.equal(submittedJobs[0].options.selection.expectedLocalLoadoutRevision, 'v1');
+    const draft = { ...params, preview: preview.asset, previewKey: preview.key };
+    const first = await controller.start(draft);
+    const reused = await waitForTaskTerminal(controller, first.taskIds[0]);
+    assert.equal(reused.state, 'complete', reused.error);
+    assert.equal(submittedJobs.length, 2);
+    voice.effectiveSelections[0].localLoadoutRevision = 'v2';
+    const second = await controller.start(draft);
+    const fresh = await waitForTaskTerminal(controller, second.taskIds[0]);
+    assert.equal(fresh.state, 'complete', fresh.error);
+    assert.equal(submittedJobs.length, 4);
+    assert.equal(submittedJobs[2].options.selection.expectedLocalLoadoutRevision, 'v2');
+  } finally { await controller.close(); }
+});
+
+test('an interrupted material batch retains completed items and cannot mix revisions', async () => {
+  const { controller } = createHarness();
+  try {
+    const image = createSnapshot('pictures-1', 'image.generate', 'images');
+    const reads = [];
+    controller.services.aiConfig.get = async ({ slotId }) => {
+      reads.push(slotId);
+      assert.equal(slotId, 'image');
+      return structuredClone(image);
+    };
+    const submissions = [];
+    controller.services.ai.scenarioJobs.submit = async (spec, { selection }) => {
+      submissions.push(selection);
+      image.revision = 'pictures-2';
+      return { job: { jobId: 'image-' + submissions.length, status: 'completed',
+        artifacts: [{ artifactId: 'artifact-' + submissions.length, mimeType: 'image/png' }] } };
+    };
+    const { taskIds: [id] } = await controller.start({
+      ...structuredClone(defaultParams), script: '花开。', terms: ['flower', 'garden'],
+      materialSource: 'ai-image', narration: 'none', subtitle: false, stopAt: 'materials',
+    });
+    const paused = await waitForTaskTerminal(controller, id);
+    assert.equal(paused.state, 'paused', paused.error);
+    assert.equal(paused.materials.length, 1);
+    assert.deepEqual(submissions, [{ slotId: 'image', expectedRevision: 'pictures-1' }]);
+    image.revision = 'pictures-1';
+    await controller.resume(id);
+    const done = await waitForTaskTerminal(controller, id);
+    assert.equal(done.state, 'complete', done.error);
+    assert.equal(done.materials.length, 2);
+    assert.equal(submissions.length, 2);
+    assert.deepEqual(submissions[1], submissions[0]);
+    assert.ok(reads.every(slotId => slotId === 'image'));
+  } finally { await controller.close(); }
+});
+
+test('a stale preset cannot be submitted and explicitly clearing it uses the default voice', async () => {
+  const { controller, submittedJobs } = createHarness();
+  const params = { ...structuredClone(defaultParams), script: '雨过天晴。', stopAt: 'audio',
+    voice: { type: 'preset', id: 'former' } };
+  try {
+    controller.services.aiConfig.listOptions = async () => ({ kind: 'preset-voices', options: [] });
+    await assert.rejects(controller.preview(params, params.script), /原预设声音已不可用/);
+    const { taskIds: [id] } = await controller.start(params);
+    const stopped = await waitForTaskTerminal(controller, id);
+    assert.match(stopped.error, /原预设声音已不可用/);
+    assert.equal(stopped.jobs.length, 0);
+    assert.equal(submittedJobs.length, 0);
+    await controller.preview({ ...params, voice: null }, params.script);
+    assert.equal(submittedJobs[0].spec.voiceRef, null);
+    controller.services.aiConfig.listOptions = async () => { throw new Error('unrelated preset list'); };
+    const voice = { type: 'voice-asset', id: 'recording' };
+    await controller.preview({ ...params, voice }, params.script);
+    assert.deepEqual(submittedJobs[1].spec.voiceRef, voice);
+  } finally { await controller.close(); }
+});
+
+test('an unavailable preset list cannot block a saved preview or retrieval of submitted narration', async () => {
+  let interrupt = false;
+  const { controller, submittedJobs } = createHarness({
+    async onMediaCall(action) {
+      if (interrupt && action === 'probe') {
+        interrupt = false;
+        throw new Error('interrupted after submission');
+      }
+    },
+  });
+  const params = { ...structuredClone(defaultParams), script: '雨过天晴。', stopAt: 'audio',
+    voice: { type: 'preset', id: 'v1' } };
+  try {
+    const preview = await controller.preview(params, params.script);
+    interrupt = true;
+    const { taskIds: [id] } = await controller.start(params);
+    const stopped = await waitForTaskTerminal(controller, id);
+    assert.match(stopped.error, /interrupted after submission/);
+    assert.equal(stopped.jobs[0].id, submittedJobs[1].jobId);
+    controller.services.aiConfig.listOptions = async () => { throw new Error('unavailable preset list'); };
+    const reads = [];
+    const get = controller.services.ai.scenarioJobs.get;
+    controller.services.ai.scenarioJobs.get = async id => { reads.push(id); return get(id); };
+    await controller.resume(id);
+    assert.equal((await waitForTaskTerminal(controller, id)).state, 'complete');
+    assert.deepEqual(reads, [submittedJobs[1].jobId]);
+    const { taskIds: [reused] } = await controller.start({ ...params, preview: preview.asset, previewKey: preview.key });
+    assert.equal((await waitForTaskTerminal(controller, reused)).state, 'complete');
+    assert.equal(submittedJobs.length, 2);
+  } finally { await controller.close(); }
 });

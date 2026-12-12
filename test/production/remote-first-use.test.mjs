@@ -64,7 +64,7 @@ await build({
   packages: 'external',
   outExtension: { '.js': '.mjs' },
 });
-const { saveCreationDefaults, submitProductionBatch } = await import(
+const { creationDraft, readStudioSettings, rewriteScript, saveCreationDefaults, submitProductionBatch } = await import(
   pathToFileURL(path.join(testRoot, 'src/production/actions.mjs'))
 );
 const { defaultParams } = await import(
@@ -194,5 +194,53 @@ test('pc-app-tunnel studio HTTP server handles first-use batch without overwriti
     assert.equal(savedDefaults.topic, '海港晨光 · Web 首用');
   } finally {
     await server.close();
+  }
+});
+
+test('late first settings keep offline edits, including intentional clears and false values', async () => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const oldScope = { signal: new AbortController().signal };
+  const newScope = { signal: new AbortController().signal };
+  let active = { scope: oldScope, script: '' };
+  const oldRead = readStudioSettings(async () => first.promise, oldScope, () => active);
+  active = null;
+  const edits = { script: '在断线时写的内容', topic: '', terms: [], subtitle: false };
+  active = { scope: newScope, script: edits.script };
+  const newRead = readStudioSettings(async name => {
+    assert.equal(name, 'settings');
+    return second.promise;
+  }, newScope, () => active);
+  first.resolve({ params: { ...defaultParams, language: 'old' } });
+  assert.equal(await oldRead, undefined);
+  second.resolve({ params: {
+    ...defaultParams, script: '来自电脑', topic: '原主题', terms: ['旧标签'],
+    subtitle: true, language: 'en', clipDuration: 9,
+  } });
+  const saved = await newRead;
+  const merged = creationDraft(saved.params, edits);
+  assert.deepEqual(merged, { ...saved.params, ...edits });
+  assert.equal(merged.clipDuration, 9);
+  assert.equal(merged.language, 'en');
+});
+
+test('a rewrite only replaces its own unchanged script in the live scope', async () => {
+  const params = { ...defaultParams, script: '原稿' };
+  for (const event of ['edited', 'disconnected', 'reconnected', 'revoked', 'unchanged']) {
+    const controller = new AbortController();
+    const scope = { signal: controller.signal };
+    let active = { scope, script: params.script };
+    const response = Promise.withResolvers();
+    const request = rewriteScript(async (name, payload) => {
+      assert.equal(name, 'rewrite');
+      assert.equal(payload.params.script, '原稿');
+      return response.promise;
+    }, params, scope, () => active);
+    if (event === 'edited') active.script = '新的手写稿';
+    if (event === 'disconnected') active = null;
+    if (event === 'reconnected') active.scope = { signal: new AbortController().signal };
+    if (event === 'revoked') controller.abort();
+    response.resolve({ script: '改写稿' });
+    assert.equal(await request, event === 'unchanged' ? '改写稿' : undefined, event);
   }
 });
