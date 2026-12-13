@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
+import appPackage from '../../package.json' with { type: 'json' };
 import { defaultParams } from '../../src/production/types.ts';
 
 await build({
@@ -18,7 +19,8 @@ test('portable settings round-trip the script and layout without including works
     materials: [{ name: 'private.jpg', relativePath: 'imports/private.jpg', mediaType: 'image/jpeg' }],
     voice: { type: 'voice-asset', id: 'private-voice' },
   };
-  const json = exportPreset(draft, '0.1.2');
+  const json = exportPreset(draft, appPackage.version);
+  assert.equal(JSON.parse(json).app_version, appPackage.version);
   assert.doesNotMatch(json, /private|relativePath|voice_name/);
   const copy = await importPreset(new File([json], 'moneyprinterturbo-settings.json'));
   assert.equal(copy.script, draft.script);
