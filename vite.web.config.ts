@@ -3,14 +3,17 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { nimiAppVitePlugin } from '@nimiplatform/app-tools/vite';
 
+const localWeb = process.env.NIMI_WEB_LOCAL_DEV === '1';
+
 export default defineConfig(({ mode }) => ({
   base: './',
   cacheDir: 'node_modules/.vite-mpt-web',
+  envDir: localWeb ? false : undefined,
   plugins: [
     nimiAppVitePlugin({
       root: import.meta.dirname,
       credentialMode: 'same-origin-cookie',
-      env: { ...loadEnv(mode, import.meta.dirname, ''), ...process.env },
+      env: localWeb ? process.env : { ...loadEnv(mode, import.meta.dirname, ''), ...process.env },
       release: mode === 'web-release',
     }),
     react(),
