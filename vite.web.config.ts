@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => ({
   base: './',
   cacheDir: 'node_modules/.vite-mpt-web',
   envDir: localWeb ? false : undefined,
+  optimizeDeps: { entries: ['src/main.web.tsx'] },
   plugins: [
     nimiAppVitePlugin({
       root: import.meta.dirname,
