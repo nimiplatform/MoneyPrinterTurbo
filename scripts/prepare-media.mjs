@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { access, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { access, chmod, copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { mediaUv, setupMedia } from './setup-media.mjs';
+import { mediaExecutables } from '../src-electron/media-paths.ts';
 const root = path.resolve(import.meta.dirname, '..');
 const cache = path.join(root, '.nimi/local/media-build');
+const mac = process.platform === 'darwin' && process.arch === 'arm64';
 async function run(command, args, cwd = root, env = process.env) {
   await new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, windowsHide: true, stdio: 'inherit' });
@@ -26,14 +28,14 @@ async function download(url, filename, expected) {
   await mkdir(path.dirname(filename), { recursive: true });
   try {
     await access(filename);
-    if (!expected || (await sha(filename)) === expected) return filename;
+    if ((await sha(filename)) === expected) return filename;
   } catch {}
   const response = await fetch(url);
   if (!response.ok || !response.body)
     throw new Error(`Download failed (${response.status}): ${url}`);
   const pending = filename + '.download';
   await pipeline(Readable.fromWeb(response.body), createWriteStream(pending));
-  if (expected && (await sha(pending)) !== expected)
+  if ((await sha(pending)) !== expected)
     throw new Error(`Checksum mismatch: ${filename}`);
   await copyFile(pending, filename);
   await rm(pending);
@@ -41,6 +43,10 @@ async function download(url, filename, expected) {
 }
 async function extract(archive, destination) {
   await mkdir(destination, { recursive: true });
+  if (mac) {
+    await run('/usr/bin/tar', ['-xf', archive, '-C', destination]);
+    return;
+  }
   await run(
     'powershell.exe',
     [
@@ -53,13 +59,24 @@ async function extract(archive, destination) {
     { ...process.env, MPT_BUILD_ARCHIVE: archive, MPT_BUILD_DESTINATION: destination },
   );
 }
-export async function prepareMedia() {
-  if (process.platform !== 'win32' || process.arch !== 'x64')
-    throw new Error(
-      'This media bundle currently targets Windows x86_64. macOS arm64 is NOT-VERIFIED.',
-    );
-  await mkdir(cache, { recursive: true });
-  const ffmpeg = path.join(cache, 'ffmpeg');
+async function prepareFFmpeg(ffmpeg) {
+  if (mac) {
+    const base = 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1787073674_9.0.1';
+    const hashes = {
+      ffmpeg: '8287a1b2229e05eb41859f073e18e6c52c60a778f2f5e6881070fe51b79407fe',
+      ffprobe: '102a26b8940a053298d9929bfaae71e4b6ef65ba5f19a99a88c433108560741a',
+    };
+    for (const [tool, hash] of Object.entries(hashes)) {
+      const archive = await download(
+        `${base}/${tool}.zip`,
+        path.join(cache, 'downloads', `${tool}-9.0.1-darwin-arm64.zip`),
+        hash,
+      );
+      await extract(archive, path.join(ffmpeg, 'bin'));
+      await chmod(path.join(ffmpeg, 'bin', tool), 0o755);
+    }
+    return;
+  }
   try {
     await access(path.join(ffmpeg, 'bin/ffprobe.exe'));
   } catch {
@@ -73,17 +90,15 @@ export async function prepareMedia() {
       recursive: true,
     });
   }
-  const fontBase =
-    'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans';
-  await download(
-    fontBase + '/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf',
-    path.join(root, 'resource/fonts/NotoSansCJKsc-Regular.otf'),
-  );
-  await download(fontBase + '/LICENSE', path.join(root, 'licenses/Noto-OFL.txt'));
+}
+
+export async function prepareMedia() {
+  if (!mac && !(process.platform === 'win32' && process.arch === 'x64'))
+    throw new Error('Media packaging requires Windows x86_64 or macOS arm64.');
+  await mkdir(cache, { recursive: true });
+  const ffmpeg = path.join(cache, 'ffmpeg');
+  await prepareFFmpeg(ffmpeg);
   setupMedia();
-  await run(path.join(root, '.venv/Scripts/python.exe'), [
-    path.join(root, 'scripts/generate-icon.py'),
-  ]);
   await run(mediaUv, [
     'export',
     '--frozen',
@@ -95,9 +110,17 @@ export async function prepareMedia() {
   ]);
   const bundle = path.join(cache, 'moneyprinter-media');
   const pythonRoot = path.join(bundle, 'python');
-  try {
-    await access(path.join(pythonRoot, 'python.exe'));
-  } catch {
+  const { python } = mediaExecutables(bundle, true, process.platform);
+  if (mac) {
+    const filename = 'cpython-3.14.4+20260414-aarch64-apple-darwin-install_only_stripped.tar.gz';
+    const archive = await download(
+      `https://github.com/astral-sh/python-build-standalone/releases/download/20260414/${filename}`,
+      path.join(cache, 'downloads', filename),
+      '6f304f4ec30854611f23316578302235fb517cd970519ecdd11a8c4db87fd843',
+    );
+    // The standalone archive includes the top-level python/ directory.
+    await extract(archive, bundle);
+  } else if (!existsSync(python)) {
     const archive = await download(
       'https://www.python.org/ftp/python/3.14.4/python-3.14.4-embed-amd64.zip',
       path.join(cache, 'downloads/python-3.14.4.zip'),
@@ -105,7 +128,7 @@ export async function prepareMedia() {
     );
     await extract(archive, pythonRoot);
   }
-  const site = path.join(pythonRoot, 'Lib/site-packages');
+  const site = path.join(pythonRoot, mac ? 'lib/python3.14/site-packages' : 'Lib/site-packages');
   const pip = await download(
     'https://files.pythonhosted.org/packages/f3/6e/1736e5b4ae2b778ef2f81c47d797de9f891d4d8acb047a24ca37a60294dd/pip-26.2.1-py3-none-any.whl',
     path.join(cache, 'downloads/pip-26.2.1.zip'),
@@ -113,12 +136,14 @@ export async function prepareMedia() {
   );
   await rm(site, { recursive: true, force: true });
   await extract(pip, site);
-  await writeFile(
-    path.join(pythonRoot, 'python314._pth'),
-    'python314.zip\n.\nLib/site-packages\n..\nimport site\n',
-  );
+  if (!mac) {
+    await writeFile(
+      path.join(pythonRoot, 'python314._pth'),
+      'python314.zip\n.\nLib/site-packages\n..\nimport site\n',
+    );
+  }
   await run(
-    path.join(pythonRoot, 'python.exe'),
+    python,
     [
       '-m',
       'pip',
@@ -173,25 +198,40 @@ export async function prepareMedia() {
   });
   await cp(path.join(root, 'licenses'), path.join(bundle, 'licenses'), { recursive: true });
   await copyFile(path.join(root, 'LICENSE'), path.join(bundle, 'LICENSE'));
+  await verifyMediaBundle(bundle);
+  return bundle;
+}
+
+export async function verifyMediaBundle(bundle) {
+  const tools = mediaExecutables(bundle, true, process.platform);
   await run(
-    path.join(pythonRoot, 'python.exe'),
+    tools.python,
     [
+      '-B',
+      '-E',
+      '-s',
       '-X',
       'utf8',
       '-c',
-      'from app.services import video; from app.services.utils import subtitle_shaping; import PIL, khatt; print("Packaged Python media imports ready", PIL.__version__)',
+      [
+        'from app.services import video',
+        'from app.services.utils import subtitle_shaping',
+        'from app.media_worker import handle',
+        'import PIL, khatt',
+        'track = handle("silence", {"duration": 0.25, "output": "check.wav"})',
+        'assert track["audio"] and 0.24 <= track["duration"] <= 0.26, track',
+      ].join('\n'),
     ],
     bundle,
     {
       ...process.env,
-      PYTHONNOUSERSITE: '1',
       MPT_SCRATCH_ROOT: path.join(cache, 'bundle-check'),
       MPT_RESOURCE_ROOT: path.join(bundle, 'resource'),
-      IMAGEIO_FFMPEG_EXE: path.join(bundle, 'ffmpeg/bin/ffmpeg.exe'),
+      IMAGEIO_FFMPEG_EXE: tools.ffmpeg,
+      MPT_FFPROBE: tools.ffprobe,
     },
   );
-  console.log('MoneyPrinterTurbo Windows media bundle ready:', bundle);
-  return bundle;
+  console.log('MoneyPrinterTurbo media tools verified:', bundle);
 }
 if (path.resolve(process.argv[1] || '') === path.join(root, 'scripts/prepare-media.mjs'))
   await prepareMedia();

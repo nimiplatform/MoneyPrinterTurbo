@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
 import { build } from 'esbuild';
-import { prepareMedia } from './prepare-media.mjs';
+import { prepareMedia, verifyMediaBundle } from './prepare-media.mjs';
 
 const APP_EXECUTABLE_NAME = 'moneyprinterturbo-nimi-app-shell';
 const APP_PRODUCT_NAME = 'MoneyPrinterTurbo';
@@ -247,6 +247,7 @@ try {
     ? path.join(expectedPackageRoot, `${APP_EXECUTABLE_NAME}.app`, 'Contents', 'Resources')
     : path.join(expectedPackageRoot, 'resources');
   await assertCleanAppBundle(resourcesRoot);
+  await verifyMediaBundle(path.join(resourcesRoot, 'moneyprinter-media'));
   packageCompleted = true;
   process.stdout.write(`[nimi-app] Electron production package: ${expectedPackageRoot}\n`);
 } finally {

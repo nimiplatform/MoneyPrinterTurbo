@@ -3,6 +3,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import type { MediaAsset, ProductionParams, Cue } from '../src/production/types.js';
+import { mediaExecutables } from './media-paths.js';
 export type MediaPaths = {
   appRoot: string;
   scratchRoot: string;
@@ -21,26 +22,21 @@ export function mediaPaths(
   return {
     appRoot: root,
     scratchRoot,
-    python: packaged
-      ? path.join(root, 'python', 'python.exe')
-      : path.join(root, '.venv', 'Scripts', 'python.exe'),
-    ffmpeg: path.join(
-      packaged ? root : path.join(root, '.nimi', 'local', 'media-build'),
-      'ffmpeg',
-      'bin',
-      'ffmpeg.exe',
-    ),
-    ffprobe: path.join(
-      packaged ? root : path.join(root, '.nimi', 'local', 'media-build'),
-      'ffmpeg',
-      'bin',
-      'ffprobe.exe',
-    ),
+    ...mediaExecutables(root, packaged, process.platform),
     resourceRoot: path.join(root, 'resource'),
   };
 }
 export async function killTree(child: ChildProcess): Promise<void> {
-  if (!child.pid || child.exitCode !== null) return;
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform !== 'win32') {
+    // The worker owns a process group that includes its FFmpeg subprocesses.
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+    return;
+  }
   await new Promise<void>((resolve, reject) =>
     execFile(
       'taskkill.exe',
@@ -96,13 +92,17 @@ export class MediaRuntime {
       'HOMEDRIVE',
       'HOMEPATH',
       'NUMBER_OF_PROCESSORS',
+      'HOME',
+      'TMPDIR',
     ])
       if (process.env[name]) env[name] = process.env[name];
     Object.assign(env, {
       PATH: [
         path.dirname(this.paths.ffmpeg),
         path.dirname(this.paths.python),
-        path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'),
+        ...(process.platform === 'win32'
+          ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
+          : ['/usr/bin', '/bin']),
       ].join(path.delimiter),
       PYTHONUTF8: '1',
       PYTHONNOUSERSITE: '1',
@@ -117,6 +117,7 @@ export class MediaRuntime {
       const child = spawn(this.paths.python, ['-X', 'utf8', '-m', 'app.media_worker'], {
         cwd: this.paths.appRoot,
         env,
+        detached: process.platform !== 'win32',
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });

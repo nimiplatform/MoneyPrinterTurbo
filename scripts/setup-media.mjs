@@ -17,7 +17,7 @@ function run(command, args) {
 
 export function setupMedia() {
   if (!existsSync(mediaUv)) {
-    run('python', ['-m', 'venv', toolsRoot]);
+    run(process.platform === 'win32' ? 'python' : 'python3', ['-m', 'venv', toolsRoot]);
     run(python, ['-m', 'pip', 'install', 'uv==0.12.22']);
   }
   run(mediaUv, ['sync', '--frozen', '--python', '3.14.4']);
