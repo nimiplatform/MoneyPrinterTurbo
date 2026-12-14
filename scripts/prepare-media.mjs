@@ -202,6 +202,17 @@ export async function prepareMedia() {
   return bundle;
 }
 
+export async function stageMediaBundle(bundle, resources) {
+  // Electron Packager's default extraResource copy rewrites relative Python
+  // symlinks to absolute paths outside the signed application.
+  await cp(bundle, path.join(resources, 'moneyprinter-media'), {
+    recursive: true,
+    verbatimSymlinks: true,
+    force: false,
+    errorOnExist: true,
+  });
+}
+
 export async function verifyMediaBundle(bundle) {
   const tools = mediaExecutables(bundle, true, process.platform);
   await run(

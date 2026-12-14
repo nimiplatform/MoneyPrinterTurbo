@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
 import { build } from 'esbuild';
-import { prepareMedia, verifyMediaBundle } from './prepare-media.mjs';
+import { prepareMedia, stageMediaBundle, verifyMediaBundle } from './prepare-media.mjs';
 
 const APP_EXECUTABLE_NAME = 'moneyprinterturbo-nimi-app-shell';
 const APP_PRODUCT_NAME = 'MoneyPrinterTurbo';
@@ -186,7 +186,10 @@ try {
     // because '**' does not cross the dot directories of this staging or the App's path.
     asar: { unpack: '*.{node,dylib,dll}' },
     icon: path.join(appRoot, 'assets', 'native', MACOS_BUILD ? 'macos.icns' : 'windows.ico'),
-    extraResource: [...(MACOS_BUILD ? [path.join(stagingRoot, 'nimi-native')] : []), mediaBundle],
+    ...(MACOS_BUILD ? { extraResource: [path.join(stagingRoot, 'nimi-native')] } : {}),
+    afterCopy: [async ({ buildPath }) => {
+      await stageMediaBundle(mediaBundle, path.dirname(buildPath));
+    }],
     prune: false,
     quiet: true,
     derefSymlinks: true,
