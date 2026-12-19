@@ -27,7 +27,7 @@ import { publicCreationParams } from '../src/production/task-summary.js';
 import { MediaRuntime, type Probe, type RenderResult } from './media-runtime.js';
 import { searchStock, publishVideo, pollPublication, validatePublication } from './business-services.js';
 import {
-  captureSlot, narrationIdentity, needsVoiceCreation, productionSlots, selectionForSlot, selectionProfile,
+  captureSlot, narrationIdentity, needsVoiceCreation, productionSlots, resolveImageGeometry, selectionForSlot, selectionProfile,
 } from '../src/production/slot-config.js';
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as JsonValue;
 const missing = (e: unknown) =>
@@ -1071,20 +1071,21 @@ export class ProductionController {
           const stage = `material-${i}`;
           if (t.jobs.some(job => job.stage === stage && job.state === 'consumed')) continue;
           const slot = p.materialSource === 'ai-image' ? 'image' : 'video';
-          const { job, record } = await this.runJob(t, stage, slot, signal, async () => {
+          const { job, record } = await this.runJob(t, stage, slot, signal, async (slotSnapshot) => {
             let spec: NimiLocalAppScenarioJobSpec;
-            if (p.materialSource === 'ai-image')
+            if (p.materialSource === 'ai-image') {
+              const { size, aspectRatio } = resolveImageGeometry(slotSnapshot, p.aspect);
               spec = {
                 type: 'image-generate',
                 prompt: `${term}. ${p.topic}`,
                 negativePrompt: '',
                 n: 1,
-                size: '',
-                aspectRatio: p.aspect,
+                size,
+                aspectRatio,
                 quality: '',
                 style: '',
               };
-            else {
+            } else {
               const inputs: Extract<
                 NimiLocalAppScenarioJobSpec,
                 { type: 'video-generate' }

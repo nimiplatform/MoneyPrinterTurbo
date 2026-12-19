@@ -25,11 +25,9 @@ export function productionSlots(p: ProductionParams, seed?: Task): AiSlotId[] {
   return slots;
 }
 
-export function selectionProfile(
-  snapshot: NimiAIConfigSnapshot,
-  capabilityContract: string,
+function profileFromSelection(
+  selected: NimiAIConfigSnapshot['effectiveSelections'][number] | undefined,
 ) {
-  const selected = snapshot.effectiveSelections.find((s) => s.capabilityContract === capabilityContract);
   return (
     selected?.capabilityProfile
     ?? (selected?.resource?.oneofKind === 'local'
@@ -40,6 +38,71 @@ export function selectionProfile(
           ? selected.resource.external.target.capabilityProfile
           : undefined)
   );
+}
+
+export function selectionProfile(
+  snapshot: NimiAIConfigSnapshot,
+  capabilityContract: string,
+) {
+  return profileFromSelection(
+    snapshot.effectiveSelections.find((s) => s.capabilityContract === capabilityContract),
+  );
+}
+
+const ASPECT_TO_IMAGE_SIZE: Record<ProductionParams['aspect'], { size: string; ratio: number }> = {
+  '9:16': { size: '768x1344', ratio: 9 / 16 },
+  '16:9': { size: '1344x768', ratio: 16 / 9 },
+  '1:1': { size: '1024x1024', ratio: 1 },
+};
+
+const PIXEL_SIZE_RE = /^(\d+)x(\d+)$/i;
+
+function pickClosestPixelSize(supportedSizes: readonly string[], targetRatio: number): string {
+  let best = '';
+  let bestRatioDiff = Number.POSITIVE_INFINITY;
+  let bestAreaDiff = Number.POSITIVE_INFINITY;
+  const targetArea = 1024 * 1024;
+  for (const entry of supportedSizes) {
+    const trimmed = entry.trim();
+    const match = PIXEL_SIZE_RE.exec(trimmed);
+    if (!match) continue;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) continue;
+    const ratioDiff = Math.abs(Math.log((width / height) / targetRatio));
+    const areaDiff = Math.abs(width * height - targetArea);
+    if (ratioDiff < bestRatioDiff - 1e-6 || (Math.abs(ratioDiff - bestRatioDiff) <= 1e-6 && areaDiff < bestAreaDiff)) {
+      best = trimmed;
+      bestRatioDiff = ratioDiff;
+      bestAreaDiff = areaDiff;
+    }
+  }
+  return best;
+}
+
+export function resolveImageGeometry(
+  snapshot: NimiAIConfigSnapshot,
+  aspect: ProductionParams['aspect'],
+): { size: string; aspectRatio: string } {
+  const selected =
+    snapshot.effectiveSelections.find((s) => s.capabilityContract === 'image.generate')
+    ?? snapshot.effectiveSelections[0];
+  const profile = profileFromSelection(selected);
+  const imageCaps = profile?.detail?.oneofKind === 'image' ? profile.detail.image : null;
+  const supportedSizes = imageCaps?.supportedSizes ?? [];
+  const supportedAspectRatios = imageCaps?.supportedAspectRatios ?? [];
+  if (supportedAspectRatios.includes(aspect)) {
+    return { size: '', aspectRatio: aspect };
+  }
+  const fallback = ASPECT_TO_IMAGE_SIZE[aspect];
+  const closestPixel = pickClosestPixelSize(supportedSizes, fallback.ratio);
+  if (closestPixel) {
+    return { size: closestPixel, aspectRatio: '' };
+  }
+  if (supportedAspectRatios.length === 0 && supportedSizes.length === 0) {
+    return { size: fallback.size, aspectRatio: '' };
+  }
+  return { size: '', aspectRatio: '' };
 }
 
 export function needsVoiceCreation(snapshot: NimiAIConfigSnapshot) {
