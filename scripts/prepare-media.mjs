@@ -145,6 +145,7 @@ export async function prepareMedia() {
   await run(
     python,
     [
+      '-B',
       '-m',
       'pip',
       'install',

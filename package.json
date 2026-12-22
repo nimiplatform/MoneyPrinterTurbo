@@ -48,9 +48,9 @@
     "@capacitor/browser": "8.0.5",
     "@capacitor/filesystem": "8.1.5",
     "@capacitor/share": "8.0.3",
-    "@nimiplatform/app-shell": "^0.26.0-rc.1",
-    "@nimiplatform/sdk": "^0.26.0-rc.1",
-    "@nimiplatform/kit": "^0.26.0-rc.1"
+    "@nimiplatform/app-shell": "^0.27.0",
+    "@nimiplatform/sdk": "^0.27.0",
+    "@nimiplatform/kit": "^0.27.0"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
@@ -59,15 +59,15 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
     "@vitejs/plugin-react": "^6.2.1",
-    "electron": "45.7.0",
+    "electron": "45.8.2",
     "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
     "vite": "^8.3.8",
     "yaml": "^2.9.0",
     "@capacitor/cli": "8.6.0",
-    "@nimiplatform/app-tools": "^0.17.0-rc.1",
-    "@nimiplatform/nimi-coding": "0.7.1"
+    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "author": "nimiplatform",
   "license": "MIT"

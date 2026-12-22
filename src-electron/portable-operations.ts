@@ -36,4 +36,4 @@ export const portableOperations = [
   { name: 'jobs', displayName: 'Read the task’s original AI jobs', effect: 'read',
     description: 'Read the actual stored Job references. This never resubmits them.',
     inputSchemaJson: object({ id }, ['id']), outputSchemaJson: result },
-].map(operation => ({ ...operation, supportsCancel: false, retryPolicy: 'none' }));
+].map(operation => ({ ...operation, supportsCancel: false as const, retryPolicy: 'none' as const }));

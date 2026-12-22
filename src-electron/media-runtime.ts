@@ -114,7 +114,7 @@ export class MediaRuntime {
       MPT_RESOURCE_ROOT: this.paths.resourceRoot,
     });
     return await new Promise<T>((resolve, reject) => {
-      const child = spawn(this.paths.python, ['-X', 'utf8', '-m', 'app.media_worker'], {
+      const child = spawn(this.paths.python, ['-B', '-X', 'utf8', '-m', 'app.media_worker'], {
         cwd: this.paths.appRoot,
         env,
         detached: process.platform !== 'win32',
@@ -142,7 +142,11 @@ export class MediaRuntime {
       child.stderr?.on('data', (data: string) => {
         diagnostics = (diagnostics + data).slice(-6000);
       });
-      child.once('error', reject);
+      child.once('error', (error) => {
+        this.children.delete(child);
+        signal?.removeEventListener('abort', abort);
+        reject(error);
+      });
       child.once('close', (code, exitSignal) => {
         this.children.delete(child);
         signal?.removeEventListener('abort', abort);

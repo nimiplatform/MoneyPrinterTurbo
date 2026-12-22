@@ -97,6 +97,7 @@ export class ProductionController {
   private queue: string[] = [];
   private active = false;
   private aborts = new Map<string, AbortController>();
+  private stopping = new Map<string, Promise<void>>();
   private writes: Promise<unknown> = Promise.resolve();
   private tasks = new Map<string, Task>();
   private previewWork = new Map<string, AbortController>();
@@ -357,10 +358,14 @@ export class ProductionController {
     await this.ready;
     const t = this.task(id);
     this.assertLive();
-    if (['complete', 'failed', 'stopped'].includes(t.state) && !this.aborts.has(id) && !this.previewWork.has(id))
+    if (
+      t.state === 'complete' ||
+      (['failed', 'stopped'].includes(t.state) && !this.aborts.has(id) && !this.previewWork.has(id))
+    )
       return { schedulingStopped: true, alreadyTerminal: true, state: t.state,
         runtimeCancellationRequested: 0, runtimeCancellationConfirmed: null, mediaStopping: false };
     this.queue = this.queue.filter((x) => x !== id);
+    t.state = 'stopped';
     this.aborts.get(id)?.abort(new Error('用户停止任务。'));
     this.previewWork.get(id)?.abort(new Error('用户停止试听。'));
     const known = t.jobs.filter((j) => j.id && j.state !== 'consumed');
@@ -369,6 +374,7 @@ export class ProductionController {
         this.services.ai.scenarioJobs.cancel(j.id!, 'User stopped MoneyPrinterTurbo task'),
       ),
     );
+    this.assertLive();
     t.state = 'stopped';
     t.error = results.some((r) => r.status === 'rejected')
       ? '已停止 App 调度；部分 Runtime Job 的取消未确认，请查询原 Job。'
@@ -385,9 +391,16 @@ export class ProductionController {
       mediaStopping: this.aborts.has(id) || this.previewWork.has(id),
     };
   }
+  private async waitForStoppingRun(id: string) {
+    if (this.aborts.get(id)?.signal.aborted) {
+      await this.stopping.get(id);
+      this.assertLive();
+    }
+  }
   async resume(id: string) {
     await this.ready;
     const t = this.task(id);
+    await this.waitForStoppingRun(id);
     if (!['paused', 'failed', 'stopped'].includes(t.state)) throw new Error('该任务当前不可继续。');
     if (t.jobs.some((j) => ['submitting', 'uncertain'].includes(j.state) && !j.id && !j.submissionId))
       throw new Error('上次提交的结果还不确定。请先核对服务商的用量记录，避免重复计费。');
@@ -421,6 +434,7 @@ export class ProductionController {
   async editCues(id: string, cues: unknown) {
     await this.ready;
     const t = this.task(id);
+    await this.waitForStoppingRun(id);
     if (t.state === 'running' || t.state === 'queued') throw new Error('请先停止任务再校对。');
     t.cues = validateCues(cues);
     await this.save(t);
@@ -429,6 +443,7 @@ export class ProductionController {
   async regenerate(id: string) {
     await this.ready;
     const source = this.task(id);
+    await this.waitForStoppingRun(id);
     if (source.state === 'running' || source.state === 'queued') throw new Error('请先停止任务。');
     const p = {
       ...source.params,
@@ -452,24 +467,34 @@ export class ProductionController {
         const t = this.task(id);
         if (t.state !== 'queued') continue;
         const control = new AbortController();
+        let finishRun!: () => void;
+        const finished = new Promise<void>((resolve) => {
+          finishRun = resolve;
+        });
         this.aborts.set(id, control);
+        this.stopping.set(id, finished);
         t.state = 'running';
         try {
           await this.save(t);
           await this.pipeline(t, control.signal);
           this.assertLive(control.signal);
+          this.aborts.delete(id);
           t.state = 'complete';
           t.progress = 100;
           await this.save(t);
         } catch (e) {
           if (this.alive) {
-            if (!control.signal.aborted)
+            if (control.signal.aborted) {
+              t.state = 'stopped';
+              if (!t.error) t.error = e instanceof Error ? e.message : String(e);
+            } else {
               t.state =
                 t.jobs.some((j) => j.state === 'uncertain') ||
                 /配置|会话|uncertain/i.test(String(e))
                   ? 'paused'
                   : 'failed';
-            t.error = e instanceof Error ? e.message : String(e);
+              t.error = e instanceof Error ? e.message : String(e);
+            }
             try {
               await this.save(t);
             } catch (persistenceError) {
@@ -479,7 +504,9 @@ export class ProductionController {
             }
           }
         } finally {
-          this.aborts.delete(id);
+          if (this.aborts.get(id) === control) this.aborts.delete(id);
+          if (this.stopping.get(id) === finished) this.stopping.delete(id);
+          finishRun();
         }
       }
     } finally {
@@ -718,9 +745,26 @@ export class ProductionController {
     signal: AbortSignal,
   ): Promise<MediaAsset> {
     this.assertLive(signal);
+    const owner = this;
+    const stream = createReadStream(path.join(this.media.paths.scratchRoot, file));
+    const onAbort = () =>
+      stream.destroy(signal.reason instanceof Error ? signal.reason : new Error('用户停止任务。'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    async function* guarded() {
+      try {
+        for await (const chunk of stream) {
+          owner.assertLive(signal);
+          yield chunk as Uint8Array;
+        }
+        owner.assertLive(signal);
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+        if (!stream.destroyed) stream.destroy();
+      }
+    }
     const result = await this.services.storage.assets.write({
       relativePath: `tasks/${t.id}/${label}.${mimeExt[mediaType]}`,
-      body: createReadStream(path.join(this.media.paths.scratchRoot, file)),
+      body: guarded(),
       mediaType,
       overwrite: true,
     });
@@ -1372,6 +1416,8 @@ export class ProductionController {
       );
       const asset = await this.consumeFile(t, file, 'preview', 'audio/wav', control.signal);
       asset.duration = info.duration;
+      this.assertLive(control.signal);
+      this.previewWork.delete(t.id);
       t.audio = asset;
       t.state = 'complete';
       t.progress = 100;
@@ -1380,13 +1426,18 @@ export class ProductionController {
       return t.previewResult;
     } catch (e) {
       if (this.alive) {
-        t.state = control.signal.aborted ? 'stopped' : 'paused';
-        t.error = String(e);
+        if (control.signal.aborted) {
+          t.state = 'stopped';
+          if (!t.error) t.error = e instanceof Error ? e.message : String(e);
+        } else {
+          t.state = 'paused';
+          t.error = String(e);
+        }
         await this.save(t);
       }
       throw e;
     } finally {
-      this.previewWork.delete(t.id);
+      if (this.previewWork.get(t.id) === control) this.previewWork.delete(t.id);
     }
   }
   async publish(id: string, title: string, platforms: string[], options: Record<string, unknown>) {
