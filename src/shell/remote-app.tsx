@@ -111,7 +111,7 @@ function RemoteStudioFrame({ kind }: { kind: 'web' | 'android' }) {
           applyState(EMPTY_REMOTE_STUDIO_STATE);
         };
         const sync = () => {
-          const next = resolveRemoteStudioState(kind, shell.snapshot, shell.scope, stateRef.current);
+          const next = resolveRemoteStudioState(kind, shell.snapshot, stateRef.current);
           applyState(next);
           watchIdentitySignal(next.identitySignal, clear);
         };

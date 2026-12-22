@@ -55,11 +55,10 @@ function readScopeHostBindingKey(scope: NimiAppScope): string {
 export function resolveRemoteStudioState(
   kind: RemoteStudioKind,
   snap: NimiAppSessionSnapshot,
-  fallbackScope: NimiAppScope | null,
   previous: RemoteStudioState,
 ): RemoteStudioState {
   if (
-    snap.pendingRevocation ||
+    snap.revoked ||
     snap.identity.status !== 'signed-in' ||
     snap.identity.signal.aborted
   ) {
@@ -68,31 +67,26 @@ export function resolveRemoteStudioState(
 
   const accountPart = snap.identity.user?.accountId ? `:${snap.identity.user.accountId}` : '';
   const identityKey = `${snap.identity.viewKey}${accountPart}`;
-  const isConnected = snap.runtime.status === 'connected';
+  const view = snap.view;
+  const scope = view?.scope && !view.scope.signal.aborted ? view.scope : null;
 
   if (kind === 'web') {
-    if (snap.webView === null || !snap.webView.viewKey) {
-      return EMPTY_REMOTE_STUDIO_STATE;
-    }
-    const nextScope = isConnected
-      ? snap.runtime.scope
-      : (snap.webView.scope ?? fallbackScope ?? null);
+    if (!view) return EMPTY_REMOTE_STUDIO_STATE;
     return {
-      viewKey: snap.webView.viewKey,
-      scope: nextScope,
-      connected: isConnected,
+      viewKey: view.viewKey,
+      scope,
+      connected: scope !== null,
       identitySignal: snap.identity.signal,
       identityViewKey: identityKey,
       hostBindingKey: null,
     };
   }
 
-  if (isConnected) {
-    const nextScope = snap.runtime.scope;
-    const hostBindingKey = readScopeHostBindingKey(nextScope);
+  if (scope) {
+    const hostBindingKey = readScopeHostBindingKey(scope);
     return {
       viewKey: `android:${identityKey}:${hostBindingKey}`,
-      scope: nextScope,
+      scope,
       connected: true,
       identitySignal: snap.identity.signal,
       identityViewKey: identityKey,

@@ -40,6 +40,7 @@ function makeSnapshot({
   identitySignal = new AbortController().signal,
   runtime = { status: 'disconnected' },
   pendingRevocation = false,
+  revoked = pendingRevocation,
   webView = null,
 } = {}) {
   return {
@@ -56,7 +57,13 @@ function makeSnapshot({
     busy: 'none',
     issue: null,
     pendingRevocation,
-    webView,
+    revoked,
+    webView: revoked ? null : webView,
+    view: revoked || identityStatus !== 'signed-in'
+      ? null
+      : webView ?? (runtime.status === 'connected'
+        ? { viewKey: runtime.scope.viewKey, scope: runtime.scope }
+        : null),
   };
 }
 
@@ -68,7 +75,6 @@ test('Android preserves workspace key and drafts across transient disconnects an
   const waiting = resolveRemoteStudioState(
     'android',
     makeSnapshot({ identitySignal: idController.signal, runtime: { status: 'connecting' } }),
-    null,
     initial,
   );
   assert.equal(waiting.viewKey, null);
@@ -82,7 +88,6 @@ test('Android preserves workspace key and drafts across transient disconnects an
       identitySignal: idController.signal,
       runtime: { status: 'connected', scope: scope1, displayName: 'Home PC' },
     }),
-    scope1,
     waiting,
   );
   assert.equal(connected1.connected, true);
@@ -100,7 +105,6 @@ test('Android preserves workspace key and drafts across transient disconnects an
         identitySignal: idController.signal,
         runtime: { status, displayName: 'Home PC' },
       }),
-      null,
       current,
     );
     assert.equal(current.viewKey, connected1.viewKey, `viewKey must survive ${status}`);
@@ -116,7 +120,6 @@ test('Android preserves workspace key and drafts across transient disconnects an
       identitySignal: idController.signal,
       runtime: { status: 'connected', scope: scope2, displayName: 'Home PC' },
     }),
-    scope2,
     current,
   );
   assert.equal(reconnected.viewKey, connected1.viewKey);
@@ -133,7 +136,6 @@ test('Android changes workspace key on host switch and clears immediately on rev
       identitySignal: idController1.signal,
       runtime: { status: 'connected', scope: scopeA },
     }),
-    scopeA,
     EMPTY_REMOTE_STUDIO_STATE,
   );
   assert.equal(connectedA.viewKey, 'android:identity-1:acct-1:binding-A@1');
@@ -146,7 +148,6 @@ test('Android changes workspace key on host switch and clears immediately on rev
       identitySignal: idController1.signal,
       runtime: { status: 'connected', scope: scopeB },
     }),
-    scopeB,
     connectedA,
   );
   assert.notEqual(connectedB.viewKey, connectedA.viewKey);
@@ -160,10 +161,17 @@ test('Android changes workspace key on host switch and clears immediately on rev
       runtime: { status: 'connected', scope: scopeB },
       pendingRevocation: true,
     }),
-    scopeB,
     connectedB,
   );
   assert.deepEqual(revoked, EMPTY_REMOTE_STUDIO_STATE);
+
+  // A late listener may see only the latched decision, after the pending flag and issue are gone.
+  const latched = resolveRemoteStudioState(
+    'android',
+    makeSnapshot({ identitySignal: idController1.signal, revoked: true }),
+    connectedB,
+  );
+  assert.deepEqual(latched, EMPTY_REMOTE_STUDIO_STATE);
 
   // Switching identity while transiently disconnected clears immediately (no stale drafts across accounts).
   const disconnectedB = resolveRemoteStudioState(
@@ -172,7 +180,6 @@ test('Android changes workspace key on host switch and clears immediately on rev
       identitySignal: idController1.signal,
       runtime: { status: 'disconnected' },
     }),
-    null,
     connectedB,
   );
   assert.equal(disconnectedB.viewKey, connectedB.viewKey);
@@ -186,7 +193,6 @@ test('Android changes workspace key on host switch and clears immediately on rev
       identitySignal: idController2.signal,
       runtime: { status: 'disconnected' },
     }),
-    null,
     disconnectedB,
   );
   assert.deepEqual(switchedAccount, EMPTY_REMOTE_STUDIO_STATE);
@@ -199,13 +205,12 @@ test('Android changes workspace key on host switch and clears immediately on rev
       identitySignal: idController1.signal,
       runtime: { status: 'disconnected' },
     }),
-    null,
     disconnectedB,
   );
   assert.deepEqual(abortedIdentity, EMPTY_REMOTE_STUDIO_STATE);
 });
 
-test('Web preserves webView key on disconnect and clears when webView becomes null', () => {
+test('Web keeps a retained view without a live scope and clears on loss of the view', () => {
   const idController = new AbortController();
   const scope1 = makeScope('connection-1', 'binding-A', 1);
   const connected = resolveRemoteStudioState(
@@ -215,7 +220,6 @@ test('Web preserves webView key on disconnect and clears when webView becomes nu
       runtime: { status: 'connected', scope: scope1 },
       webView: { viewKey: 'web-1-1', scope: scope1 },
     }),
-    scope1,
     EMPTY_REMOTE_STUDIO_STATE,
   );
   assert.equal(connected.viewKey, 'web-1-1');
@@ -228,11 +232,11 @@ test('Web preserves webView key on disconnect and clears when webView becomes nu
       runtime: { status: 'recovering' },
       webView: { viewKey: 'web-1-1', scope: null },
     }),
-    null,
     connected,
   );
   assert.equal(retained.viewKey, 'web-1-1');
   assert.equal(retained.connected, false);
+  assert.equal(retained.scope, null);
 
   const cleared = resolveRemoteStudioState(
     'web',
@@ -241,7 +245,6 @@ test('Web preserves webView key on disconnect and clears when webView becomes nu
       runtime: { status: 'disconnected' },
       webView: null,
     }),
-    null,
     retained,
   );
   assert.deepEqual(cleared, EMPTY_REMOTE_STUDIO_STATE);
