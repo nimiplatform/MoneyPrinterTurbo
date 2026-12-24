@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [harry0703/MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/MoneyPrinterTurbo/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # MoneyPrinterTurbo for Nimi
 
 Create short videos in Nimi Desktop using a topic or script, local/stock/AI visuals, narration, timed captions and music. The App saves MP4 outputs and inspectable stage assets in Nimi App storage.

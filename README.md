@@ -1,3 +1,9 @@
+> **Nimi 独立适配版** · 原项目 [harry0703/MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo)
+>
+> 本分支由 Nimi 维护，并非原项目官方发行，也不代表原项目方背书。[向 Nimi 反馈本版问题](https://github.com/nimiplatform/MoneyPrinterTurbo/issues)。
+>
+> 欢迎原项目方接续维护。即使许可允许继续使用，我们也会按原项目方的意愿撤下适配版。[开源适配原则](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.zh-CN.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # MoneyPrinterTurbo for Nimi
 
 Turn a topic, a finished script or imported footage into a short film. Stop after writing or narration to review a draft, adjust caption timing and render one or more versions. [User guide](NIMI_APP.md) · [中文使用指南](NIMI_APP.zh-CN.md)
